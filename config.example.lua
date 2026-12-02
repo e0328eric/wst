@@ -26,7 +26,9 @@ return {
       command = [[powershell.exe -NoLogo -NoProfile -NoExit -Command "& { Import-Module 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\Microsoft.VisualStudio.DevShell.dll'; Enter-VsDevShell 60eeb474 -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'; & nu.exe }"]],
     },
   },
-  font_family = "D2KodingLigature Nerd Font Mono", -- hot reloads on save
+  -- hot reloads on save; an array such as { "Main Font", "Symbols Nerd Font Mono" }
+  -- uses later families for glyphs the first lacks
+  font_family = "D2KodingLigature Nerd Font Mono",
   font_size = 16, -- shared by all panes; logical pixels (scales with monitor DPI), 8..72
   font_ligatures = true, -- OpenType ligatures when supported by the selected font; hot reloads
   window_opacity = 1.0, -- 0.1..1.0; e.g. 0.9 makes the entire window translucent, including text/header

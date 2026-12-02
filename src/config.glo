@@ -280,6 +280,54 @@ read_text :: (state: *void, key: str, destination: *str, allow_empty: bool) -> b
     return true;
 }
 
+/// A family name, or a dense array of them that becomes one comma-separated
+/// list. The first family sets the cell size; later ones supply missing glyphs.
+read_font_family :: (state: *void, key: str, destination: *str) -> bool {
+    expected := "a family name or a non-empty array of family names without commas";
+    if value_type(state, -1) == LUA_STRING return read_text(state, key, destination, false);
+    if value_type(state, -1) != LUA_TABLE return bad_field(key, expected);
+    table_index := get_top(state);
+    length := raw_length(state, table_index);
+    if length == 0 || length > 32 return bad_field(key, expected);
+    entries: usize;
+    push_nil(state);
+    while next_value(state, table_index) != 0 {
+        if value_type(state, -2) != LUA_NUMBER || is_integer(state, -2) == 0
+            return bad_field(key, "a dense array with integer keys 1 through its length");
+        index := to_integer(state, -2, null);
+        if index < 1 || cast(u64) index > cast(u64) length
+            return bad_field(key, "a dense array without holes or extra keys");
+        entries += 1;
+        set_top(state, -2);
+    }
+    if entries != length return bad_field(key, "a dense array without holes");
+    joined: [..]u8;
+    i: usize = 1;
+    while i <= length {
+        raw_get_integer(state, table_index, cast(s64) i);
+        if value_type(state, -1) != LUA_STRING {
+            joined.free();
+            return bad_field(key, expected);
+        }
+        name := lua_text(state, -1);
+        if name.count == 0 || name.contains(",") || has_zero(name) || !name.string_is_valid() ||
+           joined.count + name.count > 32766 {
+            joined.free();
+            return bad_field(key, expected);
+        }
+        if i > 1 {
+            joined.push(#char ",");
+            joined.push(#char " ");
+        }
+        for j: 0..name.count joined.push(name[j]);
+        set_top(state, -2);
+        i += 1;
+    }
+    destination.free();
+    destination.* = cast(str) joined.view();
+    return true;
+}
+
 read_integer :: (state: *void, key: str, destination: *s32, minimum: s64, maximum: s64) -> bool {
     if value_type(state, -1) != LUA_NUMBER || is_integer(state, -1) == 0
         return bad_field(key, "an integer in the documented range");
@@ -640,7 +688,7 @@ read_table :: (state: *void, cfg: *Config) -> bool {
             valid = read_text(state, key, &cfg.default_profile, true);
             if valid && cfg.default_profile.count > 64
                 return bad_field(key, "a profile id of at most 64 UTF-8 bytes");
-        } else if key == "font_family" valid = read_text(state, key, &cfg.font_family, false);
+        } else if key == "font_family" valid = read_font_family(state, key, &cfg.font_family);
         else if key == "font_size" valid = read_integer(state, key, &cfg.font_size, 8, 72);
         else if key == "window_opacity" valid = read_opacity(state, key, &cfg.window_opacity);
         else if key == "font_ligatures" {

@@ -140,9 +140,12 @@ Font_Face :: struct {
     checked: [128]u32;
 }
 Fallback_Chain :: struct {
-    fonts: [3]G.Font;
-    faces: [3]usize;
-    attempted: s32;
+    fonts: [..]G.Font;
+    faces: [..]usize;
+    // Entries of `Prepared.fallback_families` tried so far, in order.
+    attempted: ssize;
+    // Codepoints that no fallback could supply, so they are not searched again.
+    missing: [..]u32;
     tail: G.Font;
 }
 
@@ -168,8 +171,41 @@ Prepared :: struct {
     bold_face: Font_Face;
     ui_face: Font_Face;
     small_face: Font_Face;
+    // The configured families after the first, then the built-in ones.
+    fallback_families: [..]str;
     // Terminal, 16-DIP label, and 13-DIP chrome fallbacks are loaded on demand.
     fallback: [3]Fallback_Chain;
+}
+
+// Bounds the faces a chain loads for individual characters.
+MAX_FALLBACK_FACES :: 32;
+
+trim_family :: (text: str) -> str {
+    start: ssize;
+    end := text.count;
+    while start < end && (text[start] == #char " " || text[start] == #char "\t") start += 1;
+    while end > start && (text[end - 1] == #char " " || text[end - 1] == #char "\t") end -= 1;
+    return text[start..end];
+}
+
+/// `font_family` lists families separated by commas: the first sets the cell
+/// metrics, and the rest supply glyphs it lacks, such as Nerd Font symbols.
+primary_family :: (family: str) -> str {
+    for i: 0..family.count if family[i] == #char "," return trim_family(family[0..i]);
+    return trim_family(family);
+}
+split_fallbacks :: (family: str, result: *[..]str) {
+    start := -1;
+    for i: 0..family.count + 1 {
+        if i < family.count && family[i] != #char "," continue;
+        if start >= 0 {
+            name := trim_family(family[start..i]);
+            if name.count > 0 result.push(name.clone());
+        }
+        start = i + 1;
+    }
+    names: [3]str = FALLBACK_FAMILIES;
+    for name: names result.push(name.clone());
 }
 
 bind_window :: (value: G.Window) {
@@ -226,8 +262,15 @@ prepare :: (family: str, size: s32, scale: f32, result: *Prepared) -> bool {
     next.family = family.clone();
     next.size = size;
     next.scale = scale;
+    split_fallbacks(family, &next.fallback_families);
+    primary := primary_family(family);
+    if primary.count == 0 {
+        remember("Invalid font family, size, or display scale");
+        discard(&next);
+        return false;
+    }
     metrics: Font_Data;
-    next.regular = load_face(family, size, scale, 0, &metrics, 0, &next.regular_face.face);
+    next.regular = load_face(primary, size, scale, 0, &metrics, 0, &next.regular_face.face);
     if !G.font_valid(next.regular) {
         discard(&next);
         return false;
@@ -236,7 +279,7 @@ prepare :: (family: str, size: s32, scale: f32, result: *Prepared) -> bool {
     line_units := metrics.ascent + metrics.descent + metrics.line_gap;
     if line_units < metrics.ascent + metrics.descent line_units = metrics.ascent + metrics.descent;
     next.ch = positive_ceil(cast(f32) size * cast(f32) line_units / cast(f32) metrics.units * scale);
-    next.bold = load_face(family, size, scale, 1, &metrics, 0, &next.bold_face.face);
+    next.bold = load_face(primary, size, scale, 1, &metrics, 0, &next.bold_face.face);
     next.bold_simulated = metrics.simulated_bold != 0;
     if !G.font_valid(next.bold) {
         discard(&next);
@@ -283,10 +326,18 @@ discard :: (prepared: *Prepared) {
     native_release_face(prepared.bold_face.face);
     native_release_face(prepared.ui_face.face);
     native_release_face(prepared.small_face.face);
-    for chain: prepared.fallback for i: 0..chain.attempted {
-        G.release_font(chain.fonts[i]);
-        native_release_face(chain.faces[i]);
+    for i: 0..3 {
+        chain := &prepared.fallback[i];
+        for j: 0..chain.fonts.count {
+            G.release_font(chain.fonts[j]);
+            native_release_face(chain.faces[j]);
+        }
+        chain.fonts.free();
+        chain.faces.free();
+        chain.missing.free();
     }
+    for i: 0..prepared.fallback_families.count prepared.fallback_families[i].free();
+    prepared.fallback_families.free();
     prepared.family.free();
     empty: Prepared;
     prepared.* = empty;
@@ -656,37 +707,77 @@ ensure_glyph_font :: (font: G.Font, cp: u32) {
     }
     chain := &live.current.fallback[group];
     slot := cp % 128;
-    if face.checked[slot] == cp || chain.attempted == 3 return;
+    if face.checked[slot] == cp return;
     face.checked[slot] = cp;
     if native_has_glyph(face.face, cp) return;
-    for i: 0..chain.attempted if native_has_glyph(chain.faces[i], cp) return;
-    names: [3]str = FALLBACK_FAMILIES;
-    while chain.attempted < 3 {
-        i := chain.attempted;
+    for i: 0..chain.faces.count if native_has_glyph(chain.faces[i], cp) return;
+    for value: chain.missing if value == cp return;
+    families := live.current.fallback_families;
+    while chain.attempted < families.count {
+        name := families[chain.attempted];
         chain.attempted += 1;
         width_limit: s32;
-        if group == 0 && i == 2 width_limit = 2 * live.current.cw;
-        metrics: Font_Data;
-        fallback := load_face(
-            names[i],
-            size,
-            live.current.scale,
-            0,
-            &metrics,
-            width_limit,
-            &chain.faces[i]
-        );
-        if !G.font_valid(fallback) continue;
-        chain.fonts[i] = fallback;
-        if G.font_valid(chain.tail) _ := G.set_font_fallback(chain.tail, fallback);
-        else if group == 0 {
-            _ := G.set_font_fallback(live.current.regular, fallback);
-            _ := G.set_font_fallback(live.current.bold, fallback);
-            if live.current.size == 16 _ := G.set_font_fallback(live.current.ui, fallback);
-        } else _ := G.set_font_fallback(font, fallback);
-        chain.tail = fallback;
-        if native_has_glyph(chain.faces[i], cp) return;
+        if group == 0 && name == EMOJI_FAMILY width_limit = 2 * live.current.cw;
+        if add_fallback(chain, group, font, name, size, width_limit) &&
+           native_has_glyph(chain.faces[chain.faces.count - 1], cp)
+            return;
     }
+    #if OUT.os != .Windows {
+        // Ask fontconfig for any installed font that covers this character.
+        if cp >= 128 && chain.faces.count < MAX_FALLBACK_FACES {
+            pattern := charset_pattern(cp);
+            defer pattern.free();
+            if add_fallback(chain, group, font, pattern, size, 0) &&
+               native_has_glyph(chain.faces[chain.faces.count - 1], cp)
+                return;
+        }
+    }
+    chain.missing.push(cp);
+}
+
+charset_pattern :: (cp: u32) -> str {
+    digits := "0123456789abcdef";
+    pattern: [..]u8;
+    prefix := ":charset=";
+    for i: 0..prefix.count pattern.push(prefix[i]);
+    shift: s32 = 20;
+    started := false;
+    while shift >= 0 {
+        digit := (cp >> cast(u32) shift) & 15;
+        if digit != 0 || started || shift == 0 {
+            started = true;
+            pattern.push(digits[cast(ssize) digit]);
+        }
+        shift -= 4;
+    }
+    return cast(str) pattern.view();
+}
+
+/// Loads `name` at the end of a fallback chain. Returns false when no font
+/// could be loaded.
+add_fallback :: (
+    chain: *Fallback_Chain,
+    group: s32,
+    font: G.Font,
+    name: str,
+    size: s32,
+    width_limit: s32
+) -> bool {
+    live := state();
+    metrics: Font_Data;
+    face: usize;
+    fallback := load_face(name, size, live.current.scale, 0, &metrics, width_limit, &face);
+    if !G.font_valid(fallback) return false;
+    chain.fonts.push(fallback);
+    chain.faces.push(face);
+    if G.font_valid(chain.tail) _ := G.set_font_fallback(chain.tail, fallback);
+    else if group == 0 {
+        _ := G.set_font_fallback(live.current.regular, fallback);
+        _ := G.set_font_fallback(live.current.bold, fallback);
+        if live.current.size == 16 _ := G.set_font_fallback(live.current.ui, fallback);
+    } else _ := G.set_font_fallback(font, fallback);
+    chain.tail = fallback;
+    return true;
 }
 
 ensure_text_fonts :: (font: G.Font, text: str) {

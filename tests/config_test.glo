@@ -236,6 +236,20 @@ opacity_tests :: () {
     }
 }
 
+font_family_tests :: () {
+    cfg := Cfg.defaults();
+    defer Cfg.release(&cfg);
+    #assert Cfg.load("tests/fixtures/config_font_list.lua", &cfg);
+    #assert cfg.font_family == "Consolas, Symbols Nerd Font Mono, Segoe UI Symbol",
+        "a font_family array becomes the comma-separated fallback list";
+    for path: .["tests/fixtures/config_font_list_comma.lua", "tests/fixtures/config_font_list_empty.lua"] {
+        #assert !Cfg.load(path, &cfg);
+        error_contains("font_family");
+        #assert cfg.font_family == "Consolas, Symbols Nerd Font Mono, Segoe UI Symbol",
+            "a rejected font list preserves the accepted one";
+    }
+}
+
 main :: () {
     cfg := Cfg.defaults();
     defer Cfg.release(&cfg);
@@ -288,6 +302,7 @@ main :: () {
     opacity_tests();
     keybinding_tests();
     tab_binding_tests();
+    font_family_tests();
     print(
         "config tests passed: Lua evaluation, fields, colors, defaults, rejection, transaction rollback.\n"
     );

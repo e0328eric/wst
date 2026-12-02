@@ -55,8 +55,9 @@ is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
   and `starting_directory` accepts a leading `~`. Shells see
   `TERM=xterm-256color` and `COLORTERM=truecolor`.
 - The default `font_family` is fontconfig's `monospace`. Proportional chrome
-  uses `sans-serif`, and missing glyphs fall back to Korean, Japanese and emoji
-  fonts that `fc-match` finds. `Gui` rasterizes TrueType and CFF outlines, so
+  uses `sans-serif`. Glyphs missing from the `font_family` list fall back to
+  Korean, Japanese and emoji fonts that `fc-match` finds, then to any installed
+  font that fontconfig reports covers that character. `Gui` rasterizes TrueType and CFF outlines, so
   variable CFF2 and color-bitmap fonts are skipped.
 - The compositor draws the window frame, so move the window with it. A double
   click on wst's header still toggles maximize. Wayland has no window menu.
@@ -404,6 +405,17 @@ The window supports up to 16 tabs and 32 panes in total. `close_pane` closes
 the focused pane; closing its last pane closes the tab. `close_tab` closes
 every pane in that tab. Closing the last tab closes the window. These actions
 end the affected shell sessions and interrupt their running commands.
+
+`font_family` may also be an array of family names, tried in order for each
+character. The first family sets the cell size; the rest supply glyphs it lacks,
+for example Nerd Font icons or symbols such as `⏵`:
+
+```lua
+font_family = { "D2KodingLigature Nerd Font Mono", "Symbols Nerd Font Mono", "Noto Sans Symbols 2" },
+```
+
+After the listed families, wst tries its built-in Korean, Japanese and emoji
+fallbacks.
 
 Font changes keep the window size fixed unless the same save also changes
 `columns` or `rows`, and update the shell's row and column count.
