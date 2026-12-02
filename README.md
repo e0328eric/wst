@@ -63,6 +63,10 @@ is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
   Wayland has no window opacity protocol either, so the build patches `Gui`
   (`vendor/glosso/gui-wayland-opacity.patch`) to request a transparent surface
   and present `window_opacity` as premultiplied alpha.
+- Input methods (fcitx5, ibus) work on Wayland through `zwp_text_input_v3`,
+  which GLFW lacks, so `src/linux_ime.c` binds it on GLFW's surface. Composed
+  text is drawn underlined at the cursor. Under X11 GLFW uses XIM, so set
+  `XMODIFIERS` (for example `@im=fcitx`).
 - `Gui`'s Linux backend drives one window per process. Tabs reorder within the
   header, but dragging a tab out of the window keeps it in place.
 - Linux has no OpenType shaper in the toolchain, so programming ligatures and

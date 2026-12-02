@@ -23,6 +23,7 @@ Chrome :: #import "chrome.glo";
 #import "Io";
 #import "Format";
 #import "Strings/Utf8";
+#import "Unicode";
 #import "Context";
 #import "Memory/Object";
 
@@ -664,6 +665,34 @@ hover_signature :: (
     return 0;
 }
 
+/// Overlays the input method's preedit on render_cells from the cursor and
+/// returns the column after it.
+draw_preedit :: (t: *T.Terminal, start: s32) -> s32 {
+    buffer: [128]u32;
+    count := N.ime_preedit(cast([*]u32) &buffer, 128);
+    if count <= 0 return start;
+    x := start;
+    y := t.cursor_y;
+    style := T.CELL_DEFAULT_FG | T.CELL_DEFAULT_BG | 2;
+    for i: 0..count {
+        u := buffer[i];
+        if u < 32 continue;
+        category := u.get_general_category();
+        if category == .Mark_Nonspacing || category == .Mark_Enclosing || u == 16#200d continue;
+        east := u.get_east_asian_width();
+        width: s32 = 1;
+        if u >= 128 && (east == .Wide || east == .Fullwidth) width = 2;
+        if x + width > t.cols break;
+        at := y * t.cols + x;
+        lead := style;
+        if width == 2 lead |= 8;
+        render_cells[at] = .{ u, t.default_fg, t.default_bg, lead, Colors.UNDERLINE_DEFAULT };
+        if width == 2 render_cells[at + 1] = .{ 0, t.default_fg, t.default_bg, T.CELL_DEFAULT_FG | T.CELL_DEFAULT_BG | 16, Colors.UNDERLINE_DEFAULT };
+        x += width;
+    }
+    return x;
+}
+
 draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused: bool) {
     t := &p.terminal;
     s := &p.selection;
@@ -686,10 +715,20 @@ draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused
             };
         }
     }
+    cursor_x := t.cursor_x;
     show_cursor: s32;
-    if focused && t.cursor_visible && t.view_offset == 0 && !p.exited &&
-       (P.focus() == 0 || (P.ticks() / 550) % 2 == 0)
-        show_cursor = 1;
+    if focused && t.cursor_visible && t.view_offset == 0 && !p.exited {
+        // Input-method composition (preedit) is drawn underlined at the cursor.
+        N.ime_set_cursor(
+            cast(s32) layout.viewport_x + t.cursor_x * cw,
+            cast(s32) layout.viewport_y + t.cursor_y * ch,
+            cw,
+            ch
+        );
+        cursor_x = draw_preedit(t, cursor_x);
+        if P.focus() == 0 || (P.ticks() / 550) % 2 == 0 show_cursor = 1;
+        if cursor_x >= t.cols show_cursor = 0;
+    }
     _ := P.grid_context(id);
     P.grid_clipped(
         cast(s32) layout.viewport_x,
@@ -699,7 +738,7 @@ draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused
         cw,
         ch,
         cast([*]const P.Render_Cell) &render_cells,
-        t.cursor_x,
+        cursor_x,
         t.cursor_y,
         show_cursor,
         cfg.cursor,

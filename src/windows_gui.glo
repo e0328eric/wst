@@ -345,6 +345,11 @@ gui_bind :: () -> s32 {
     observed_windows = ?state;
     return 1;
 }
+/// Gui's Win32 backend receives IME text as WM_CHAR and draws no preedit.
+ime_set_cursor :: (x: s32, y: s32, width: s32, height: s32) {}
+ime_preedit :: (buffer: [*]u32, capacity: s32) -> s32 {
+    return 0;
+}
 presentation_composed :: () -> bool {
     return Presentation.composed(platform_window()) == 1;
 }

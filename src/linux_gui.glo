@@ -7,8 +7,35 @@ P :: #import "linux_pty.glo";
 #import "Format";
 #import "Io";
 #import "Math/Core";
+#import "Compiler";
+#import "File_System/Path";
 
 scene :: #library,system "glosso_scene_runtime";
+
+// GLFW's Wayland backend has no text-input protocol, so input methods such as
+// fcitx5 never reach the window. linux_ime.c adds zwp_text_input_v3.
+ime_bindings :: () -> str {
+    source := tprint("{}/linux_ime.c", path_dirname(#source_location.filename));
+    sources: [1]str = .[source];
+    if Native_Compile_Output.compile_c_archive(
+        "wst_linux_ime",
+        sources[..],
+        .compiler_args = .["-std=c11", "-Wall", "-Wextra", "-Werror"],
+        .optimization_level = .O2
+    ) == {
+    case .Ok(built);
+        return tprint("ime :: #library,static \"{}\";", built.artifact);
+    case .Err(error);
+        print("wst input method support build failed: {}\n", error.message);
+        return "#comptime { #compile_error \"could not build wst input method support\"; }";
+    }
+}
+#insert #comptime ime_bindings();
+
+wst_ime_open :: (window: usize) -> s32 #foreign ime;
+wst_ime_close :: () #foreign ime;
+wst_ime_set_cursor :: (x: s32, y: s32, width: s32, height: s32) #foreign ime;
+wst_ime_preedit :: (buffer: [*]u32, capacity: s32) -> s32 #foreign ime;
 
 #public Rect :: struct #c_call {
     left: s32;
@@ -141,6 +168,7 @@ gui_bind :: () -> s32 {
     if state.window == window return 1;
     gui_unbind();
     state.window = window;
+    _ := wst_ime_open(window);
     // Matches the Windows frontend's minimum client of 320 x 200 DIPs.
     glfwSetWindowSizeLimits(window, 320, 200, GLFW_DONT_CARE, GLFW_DONT_CARE);
     return 1;
@@ -151,6 +179,7 @@ presentation_composed :: () -> bool {
 gui_unbind :: () {
     state := window_context();
     if state.window != 0 && state.window == platform_window() {
+        wst_ime_close();
         glfwSetCursor(state.window, 0);
         for cursor: state.cursors if cursor != 0 glfwDestroyCursor(cursor);
     }
@@ -175,6 +204,26 @@ set_window_opacity :: (value: f32) -> s32 {
     else if !gui_set_surface_opacity(value) return failure("Setting window opacity", "surface has no alpha channel");
     state.opacity_value = value;
     return 1;
+}
+
+/// Tells the input method where the text cursor is, in physical client pixels,
+/// so candidate windows open beside it.
+ime_set_cursor :: (x: s32, y: s32, width: s32, height: s32) {
+    state := window_context();
+    if state.window == 0 || state.window != platform_window() return;
+    scale := units_per_pixel();
+    wst_ime_set_cursor(
+        cast(s32)(cast(f32) x * scale),
+        cast(s32)(cast(f32) y * scale),
+        cast(s32)(cast(f32) width * scale),
+        cast(s32)(cast(f32) height * scale)
+    );
+}
+/// Text the input method is still composing, as Unicode scalars in `buffer`.
+ime_preedit :: (buffer: [*]u32, capacity: s32) -> s32 {
+    state := window_context();
+    if state.window == 0 || state.window != platform_window() return 0;
+    return wst_ime_preedit(buffer, capacity);
 }
 
 /// The compositor draws the native frame; wst's header stays client-side.
