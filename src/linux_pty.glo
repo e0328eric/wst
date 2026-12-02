@@ -1,0 +1,707 @@
+//! POSIX pseudo-terminal sessions with the same slot, prepare/commit and polling
+//! contract as the Windows ConPTY module. A prepared child is forked onto its
+//! terminal at once but waits on a gate pipe, so commit only has to release it
+//! and discard leaves no shell running. Output is read without blocking; input
+//! that the terminal cannot take yet stays queued in order.
+#import "Strings/Utf8";
+#import "Format";
+#import "Memory/Object";
+Metadata :: #import "File_System/Metadata";
+T :: #import "platform_types.glo";
+
+libc :: #library "c";
+scene :: #library,system "glosso_scene_runtime";
+
+Poll_Fd :: struct #c_call {
+    fd: s32;
+    events: s16;
+    revents: s16;
+}
+Window_Size :: struct #c_call {
+    rows: u16;
+    cols: u16;
+    x_pixels: u16;
+    y_pixels: u16;
+}
+Time_Spec :: struct #c_call {
+    seconds: s64;
+    nanoseconds: s64;
+}
+Thread_Main :: #fn_ptr(argument: usize) -> usize #c_call;
+
+posix_openpt :: (flags: s32) -> s32 #foreign libc "posix_openpt";
+grantpt :: (fd: s32) -> s32 #foreign libc "grantpt";
+unlockpt :: (fd: s32) -> s32 #foreign libc "unlockpt";
+ptsname_r :: (fd: s32, buffer: [*]u8, bytes: usize) -> s32 #foreign libc "ptsname_r";
+ioctl :: (fd: s32, request: u64, argument: usize) -> s32 #foreign libc "ioctl";
+fcntl :: (fd: s32, command: s32, argument: s64) -> s32 #foreign libc "fcntl";
+open :: (path: [*]const u8, flags: s32, mode: u32) -> s32 #foreign libc "open";
+close :: (fd: s32) -> s32 #foreign libc "close";
+read :: (fd: s32, data: usize, bytes: usize) -> s64 #foreign libc "read";
+write :: (fd: s32, data: usize, bytes: usize) -> s64 #foreign libc "write";
+pipe2 :: (fds: *[2]s32, flags: s32) -> s32 #foreign libc "pipe2";
+dup2 :: (from: s32, to: s32) -> s32 #foreign libc "dup2";
+fork :: () -> s32 #foreign libc "fork";
+setsid :: () -> s32 #foreign libc "setsid";
+chdir :: (path: [*]const u8) -> s32 #foreign libc "chdir";
+execv :: (path: [*]const u8, argv: [*]?[*]const u8) -> s32 #foreign libc "execv";
+exit_now :: (code: s32) #foreign libc "_exit";
+signal :: (number: s32, handler: usize) -> usize #foreign libc "signal";
+sigprocmask :: (how: s32, set: *[16]u64, old: usize) -> s32 #foreign libc "sigprocmask";
+kill :: (pid: s32, number: s32) -> s32 #foreign libc "kill";
+waitpid :: (pid: s32, status: *s32, options: s32) -> s32 #foreign libc "waitpid";
+poll :: (fds: [*]Poll_Fd, count: u64, timeout: s32) -> s32 #foreign libc "poll";
+clock_gettime :: (clock: s32, value: *Time_Spec) -> s32 #foreign libc "clock_gettime";
+nanosleep :: (delay: *const Time_Spec, remaining: usize) -> s32 #foreign libc "nanosleep";
+setenv :: (name: [*]const u8, value: [*]const u8, replace: s32) -> s32 #foreign libc "setenv";
+strerror :: (code: s32) -> [*]const u8 #foreign libc "strerror";
+errno_location :: () -> *s32 #foreign libc "__errno_location";
+getpid :: () -> s32 #foreign libc "getpid";
+pthread_create :: (thread: *usize, attributes: usize, start: Thread_Main, argument: usize) -> s32 #foreign libc "pthread_create";
+pthread_detach :: (thread: usize) -> s32 #foreign libc "pthread_detach";
+// Gui's Linux backend: the open GLFW window, if any, and GLFW's event loop.
+platform_window :: () -> usize #foreign scene "platform_window";
+glfwWaitEventsTimeout :: (seconds: f64) #foreign scene "glfwWaitEventsTimeout";
+glfwPostEmptyEvent :: () #foreign scene "glfwPostEmptyEvent";
+
+O_RDWR :: 2;
+O_NOCTTY :: 256;
+O_NONBLOCK :: 2048;
+O_CLOEXEC :: 524288;
+F_GETFL :: 3;
+F_SETFL :: 4;
+TIOCSCTTY :: 16#540e;
+TIOCSWINSZ :: 16#5414;
+EINTR :: 4;
+EIO :: 5;
+EAGAIN :: 11;
+EINVAL :: 22;
+ENOMEM :: 12;
+ENOENT :: 2;
+ENOTDIR :: 20;
+POLLIN :: 1;
+POLLOUT :: 4;
+SIGHUP :: 1;
+SIGKILL :: 9;
+WNOHANG :: 1;
+CLOCK_MONOTONIC :: 1;
+INPUT_LIMIT :: 4 * 1024 * 1024;
+INITIAL_SLOTS :: 33;
+
+Pty_Session :: struct {
+    master: s32 = -1;
+    // Write end of the gate. One byte lets the forked child execute its
+    // command; end of file instead makes it exit without running anything.
+    gate: s32 = -1;
+    pid: s32;
+    exited: bool;
+    exit_code: s32;
+    input: [..]u8;
+    input_head: ssize;
+}
+Pty_Slot :: struct {
+    active: ?*Pty_Session;
+    pending: ?*Pty_Session;
+    retired: ?*Pty_Session;
+    allocated: bool;
+}
+slots: [..]Pty_Slot;
+selected: s32;
+error_storage: [2048]u8;
+environment_ready: bool;
+
+// GLFW sleeps in glfwWaitEventsTimeout. While it does, this thread polls the
+// terminals and posts an empty GLFW event when one has output, so shell output
+// wakes the event loop as window input does. Pipes order the hand-off.
+waker_started: bool;
+waker_request: [2]s32 = .[-1, -1];
+waker_cancel: [2]s32 = .[-1, -1];
+waker_done: [2]s32 = .[-1, -1];
+waker_fds: [..]Poll_Fd;
+
+runtime_only :: () #inline,always {
+    // A foreign call keeps #assert from folding session state at compile time.
+    _ := getpid();
+}
+
+errno :: () -> s32 {
+    return errno_location().*;
+}
+set_errno :: (code: s32) {
+    errno_location().* = code;
+}
+
+ensure_slots :: () {
+    if slots.count == 0 slots.resize(INITIAL_SLOTS);
+}
+
+set_nonblocking :: (fd: s32) -> bool {
+    flags := fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && fcntl(fd, F_SETFL, cast(s64)(flags | O_NONBLOCK)) == 0;
+}
+
+monotonic_ms :: () -> u64 {
+    now: Time_Spec;
+    _ := clock_gettime(CLOCK_MONOTONIC, &now);
+    return cast(u64) now.seconds * 1000 + cast(u64) now.nanoseconds / 1000000;
+}
+
+sleep_ms :: (milliseconds: s32) {
+    delay: Time_Spec = .{ milliseconds / 1000, cast(s64)(milliseconds % 1000) * 1000000 };
+    _ := nanosleep(&delay, 0);
+}
+
+// Shells inherit the terminal type wst emulates. The values are set once in
+// wst's own environment, before any fork, so the child needs no allocation.
+prepare_environment :: () {
+    if environment_ready return;
+    environment_ready = true;
+    _ := setenv("TERM".c_string().data, "xterm-256color".c_string().data, 1);
+    _ := setenv("COLORTERM".c_string().data, "truecolor".c_string().data, 1);
+    _ := setenv("TERM_PROGRAM".c_string().data, "wst".c_string().data, 1);
+}
+
+reap :: (session: *Pty_Session, block_ms: s32) {
+    if session.pid <= 0 || session.exited return;
+    status: s32;
+    waited: s32;
+    while true {
+        result := waitpid(session.pid, &status, WNOHANG);
+        if result == session.pid {
+            session.exited = true;
+            session.exit_code = decode_status(status);
+            return;
+        }
+        if result < 0 && errno() != EINTR {
+            session.exited = true;
+            session.exit_code = -1;
+            return;
+        }
+        if waited >= block_ms return;
+        sleep_ms(10);
+        waited += 10;
+    }
+}
+
+decode_status :: (status: s32) -> s32 {
+    signal_number := status & 127;
+    if signal_number == 0 return (status >> 8) & 255;
+    return 128 + signal_number;
+}
+
+close_session :: (value: ?*Pty_Session) {
+    #pattern ?session := value else {
+        return;
+    }
+    if session.gate >= 0 {
+        // Without the release byte a prepared child exits before running.
+        _ := close(session.gate);
+        session.gate = -1;
+    }
+    if session.master >= 0 {
+        _ := close(session.master);
+        session.master = -1;
+    }
+    if session.pid > 0 && !session.exited {
+        _ := kill(session.pid, SIGHUP);
+        reap(session, 500);
+        if !session.exited {
+            _ := kill(session.pid, SIGKILL);
+            status: s32;
+            while waitpid(session.pid, &status, 0) < 0 && errno() == EINTR {}
+            session.exited = true;
+        }
+    }
+    session.input.free();
+    delete(value);
+}
+
+flush_input :: (session: *Pty_Session) -> bool {
+    while session.input_head < session.input.count {
+        remaining := session.input.count - session.input_head;
+        written := write(
+            session.master,
+            cast(usize)(session.input.data + session.input_head),
+            cast(usize) remaining
+        );
+        if written > 0 {
+            session.input_head += cast(ssize) written;
+            continue;
+        }
+        if written < 0 && errno() == EINTR continue;
+        if written < 0 && errno() == EAGAIN return true;
+        // The terminal is gone; drop what it can no longer receive.
+        session.input.clear();
+        session.input_head = 0;
+        return false;
+    }
+    session.input.clear();
+    session.input_head = 0;
+    return true;
+}
+
+expand_directory :: (directory: str) -> str {
+    if directory.count > 0 && directory[0] == #char "~" &&
+       (directory.count == 1 || directory[1] == #char "/") {
+        if #pattern ?home = get_environment_variable("HOME")
+            return tprint("{}{}", home, directory[1..]);
+    }
+    return directory;
+}
+
+get_environment_variable :: (name: str) -> ?str {
+    value := getenv(name.c_string().data);
+    if cast(usize) value == 0 return null;
+    return cstring_view(value).to_string();
+}
+getenv :: (name: [*]const u8) -> [*]const u8 #foreign libc "getenv";
+
+spawn :: (session: *Pty_Session, command: str, directory: str, cols: s32, rows: s32) -> bool {
+    prepare_environment();
+    session.master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if session.master < 0 return false;
+    if grantpt(session.master) != 0 || unlockpt(session.master) != 0 return false;
+    name: [256]u8;
+    if ptsname_r(session.master, cast([*]u8) &name, 256) != 0 return false;
+    size: Window_Size = .{ cast(u16) rows, cast(u16) cols, 0, 0 };
+    if ioctl(session.master, TIOCSWINSZ, cast(usize) &size) != 0 return false;
+    if !set_nonblocking(session.master) return false;
+    gate: [2]s32;
+    if pipe2(&gate, O_CLOEXEC) != 0 return false;
+    // Everything the child touches is prepared before fork: it must not allocate.
+    shell := "/bin/sh".c_string();
+    flag := "-c".c_string();
+    line := command.c_string();
+    argv: [4]?[*]const u8 = .[?shell.data, ?flag.data, ?line.data, null];
+    cwd: usize;
+    has_cwd := directory.count > 0;
+    if has_cwd cwd = cast(usize) directory.c_string().data;
+    master := session.master;
+    pid := fork();
+    if pid < 0 {
+        code := errno();
+        _ := close(gate[0]);
+        _ := close(gate[1]);
+        set_errno(code);
+        return false;
+    }
+    if pid == 0 {
+        // Child: become a session leader whose controlling terminal is the pty.
+        _ := close(gate[1]);
+        _ := setsid();
+        slave := open(cast([*]const u8) &name, O_RDWR, 0);
+        if slave < 0 exit_now(126);
+        _ := ioctl(slave, TIOCSCTTY, 0);
+        _ := dup2(slave, 0);
+        _ := dup2(slave, 1);
+        _ := dup2(slave, 2);
+        if slave > 2 _ := close(slave);
+        _ := close(master);
+        released: u8;
+        while true {
+            count := read(gate[0], cast(usize) &released, 1);
+            if count == 1 break;
+            if count < 0 && errno() == EINTR continue;
+            exit_now(127);
+        }
+        _ := close(gate[0]);
+        // Ignored signals and blocked masks survive exec; give the shell defaults.
+        empty: [16]u64;
+        _ := sigprocmask(2, &empty, 0);
+        for number: cast(s32) 1..32 _ := signal(number, 0);
+        if has_cwd && chdir(cast([*]const u8) cwd) != 0 exit_now(126);
+        _ := execv(shell.data, cast([*]?[*]const u8) &argv);
+        exit_now(127);
+    }
+    _ := close(gate[0]);
+    session.gate = gate[1];
+    session.pid = pid;
+    return true;
+}
+
+release_session :: (session: *Pty_Session) -> bool {
+    byte: u8 = 1;
+    while true {
+        count := write(session.gate, cast(usize) &byte, 1);
+        if count == 1 break;
+        if count < 0 && errno() == EINTR continue;
+        return false;
+    }
+    _ := close(session.gate);
+    session.gate = -1;
+    return true;
+}
+
+start_waker :: () -> bool {
+    if waker_started return true;
+    if pipe2(&waker_request, O_CLOEXEC) != 0 return false;
+    if pipe2(&waker_cancel, O_CLOEXEC | O_NONBLOCK) != 0 return false;
+    if pipe2(&waker_done, O_CLOEXEC) != 0 return false;
+    thread: usize;
+    if pthread_create(&thread, 0, waker_main, 0) != 0 return false;
+    _ := pthread_detach(thread);
+    waker_started = true;
+    return true;
+}
+
+// Runs on its own thread; touches only file descriptors and GLFW's thread-safe
+// empty event. Slot 0 of waker_fds is the cancel pipe.
+waker_main :: (argument: usize) -> usize #c_call {
+    byte: u8;
+    while true {
+        count := read(waker_request[0], cast(usize) &byte, 1);
+        if count < 0 && errno() == EINTR continue;
+        if count != 1 return 0;
+        ready: s32;
+        while true {
+            ready = poll(waker_fds.data, cast(u64) waker_fds.count, -1);
+            if ready >= 0 || errno() != EINTR break;
+        }
+        output := false;
+        for i: 1..waker_fds.count if waker_fds[i].revents != 0 output = true;
+        if output glfwPostEmptyEvent();
+        while write(waker_done[1], cast(usize) &byte, 1) < 0 && errno() == EINTR {}
+    }
+    return 0;
+}
+
+// Fill waker_fds after its cancel slot; true when a terminal already has output
+// or can take queued input.
+collect_fds :: () -> bool {
+    ensure_slots();
+    for i: 0..slots.count {
+        #pattern ?session := slots[i].active else {
+            continue;
+        }
+        if session.master < 0 continue;
+        events: s16 = POLLIN;
+        if session.input_head < session.input.count {
+            _ := flush_input(session);
+            if session.input_head < session.input.count events |= POLLOUT;
+        }
+        waker_fds.push(.{ session.master, events, 0 });
+    }
+    // Slot 0 is the waker's cancel pipe; only the terminals matter here.
+    terminals := waker_fds.count - 1;
+    if terminals > 0 && poll(waker_fds.data + 1, cast(u64) terminals, 0) > 0 {
+        for i: 1..waker_fds.count if waker_fds[i].revents != 0 return true;
+    }
+    for i: 0..waker_fds.count waker_fds[i].revents = 0;
+    return false;
+}
+
+#public {
+
+error :: () -> cstr #inline,never {
+    runtime_only();
+    return cstring_view(cast([*]u8) &error_storage);
+}
+set_error :: (message: cstr) -> s32 {
+    runtime_only();
+    text: str;
+    if cast(usize) message.data != 0 text = message.to_string();
+    count := text.count;
+    if count > 2047 count = 2047;
+    for i: 0..count error_storage[i] = text[i];
+    error_storage[count] = 0;
+    return 0;
+}
+/// Records `operation` with the current errno and returns 0.
+system_error :: (operation: cstr) -> s32 {
+    code := errno();
+    reason := cstring_view(strerror(code)).to_string();
+    return set_error(tprint("{} failed (errno {}): {}", operation.to_string(), code, reason).c_string());
+}
+ticks :: () -> u64 {
+    return monotonic_ms();
+}
+/// Sleep until window input, terminal output or the timeout.
+wait :: (milliseconds: s32) {
+    runtime_only();
+    duration := milliseconds;
+    if duration < 0 duration = 0;
+    waker_fds.clear();
+    waker_fds.push(.{ waker_cancel[0], POLLIN, 0 });
+    if collect_fds() || duration == 0 return;
+    if platform_window() == 0 || !start_waker() {
+        _ := poll(waker_fds.data + 1, cast(u64)(waker_fds.count - 1), duration);
+        return;
+    }
+    waker_fds[0].fd = waker_cancel[0];
+    byte: u8 = 1;
+    while write(waker_request[1], cast(usize) &byte, 1) < 0 && errno() == EINTR {}
+    glfwWaitEventsTimeout(cast(f64) duration / 1000.0);
+    while write(waker_cancel[1], cast(usize) &byte, 1) < 0 && errno() == EINTR {}
+    while true {
+        count := read(waker_done[0], cast(usize) &byte, 1);
+        if count == 1 || (count < 0 && errno() != EINTR) || count == 0 break;
+    }
+    // The waker is idle again; discard a cancel it did not need.
+    while read(waker_cancel[0], cast(usize) &byte, 1) > 0 {}
+}
+file_exists :: (path: cstr) -> s32 {
+    if cast(usize) path.data == 0 return 0;
+    if Metadata.is_directory(path.to_string()).unwrap_or(true) return 0;
+    if Metadata.exists(path.to_string()).unwrap_or(false) return 1;
+    return 0;
+}
+file_stamp :: (path: cstr, stamp: *T.File_Stamp) -> s32 {
+    if cast(usize) stamp == 0 || cast(usize) path.data == 0 {
+        _ := set_error("Reading config metadata failed: invalid argument");
+        return -1;
+    }
+    empty: T.File_Stamp;
+    stamp.* = empty;
+    if Metadata.metadata(path.to_string(), true) == {
+    case .Ok(info);
+        stamp.modified = cast(u64) info.modified.seconds * 1000000000 + cast(u64) info.modified.nanoseconds;
+        stamp.size = cast(u64) info.size;
+        stamp.identity = info.file_id.low ^ (info.file_id.high << 32);
+        return 1;
+    case .Err(failure);
+        if failure.kind == .Not_Found || failure.kind == .Not_A_Directory return 0;
+        _ := set_error(tprint("Reading config metadata failed: {}", failure.kind).c_string());
+        return -1;
+    }
+}
+pty_discard :: () {
+    runtime_only();
+    ensure_slots();
+    slot := &slots[selected];
+    discarded := slot.pending;
+    slot.pending = null;
+    close_session(discarded);
+}
+pty_prepare :: (command: cstr, cols: s32, rows: s32) -> s32 {
+    runtime_only();
+    return pty_prepare_at(command, "", cols, rows);
+}
+pty_prepare_at :: (command: cstr, directory: cstr, cols: s32, rows: s32) -> s32 {
+    runtime_only();
+    pty_discard();
+    error_storage[0] = 0;
+    if cast(usize) command.data == 0 || command.to_string().count == 0 || cols < 1 || cols > 512 ||
+       rows < 1 || rows > 256 {
+        set_errno(EINVAL);
+        return system_error("Preparing terminal shell");
+    }
+    place: str;
+    if cast(usize) directory.data != 0 place = expand_directory(directory.to_string());
+    if place.count > 0 && !Metadata.is_directory(place).unwrap_or(false) {
+        set_errno(ENOTDIR);
+        return system_error(tprint("Opening starting directory {}", place).c_string());
+    }
+    #pattern ?session := new(Pty_Session) else {
+        set_errno(ENOMEM);
+        return system_error("Preparing terminal shell");
+    }
+    if !spawn(session, command.to_string(), place, cols, rows) {
+        result := system_error("Starting terminal shell");
+        close_session(?session);
+        return result;
+    }
+    ensure_slots();
+    slots[selected].pending = ?session;
+    return 1;
+}
+pty_resize_prepared :: (cols: s32, rows: s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    #pattern ?session := slots[selected].pending else {
+        set_errno(EINVAL);
+        return system_error("Resizing prepared terminal shell");
+    }
+    if cols < 1 || cols > 512 || rows < 1 || rows > 256 {
+        set_errno(EINVAL);
+        return system_error("Resizing prepared terminal shell");
+    }
+    size: Window_Size = .{ cast(u16) rows, cast(u16) cols, 0, 0 };
+    if ioctl(session.master, TIOCSWINSZ, cast(usize) &size) != 0
+        return system_error("Resizing prepared terminal shell");
+    return 1;
+}
+pty_commit :: () -> s32 {
+    runtime_only();
+    ensure_slots();
+    slot := &slots[selected];
+    #pattern ?session := slot.pending else {
+        set_errno(EINVAL);
+        return system_error("Committing terminal shell");
+    }
+    if !release_session(session) {
+        _ := system_error("Starting prepared terminal shell");
+        pty_discard();
+        return 0;
+    }
+    previous := slot.active;
+    slot.active = slot.pending;
+    slot.pending = null;
+    close_session(previous);
+    return 1;
+}
+pty_commit_all :: () -> s32 {
+    runtime_only();
+    ensure_slots();
+    // Retain every old session until every replacement can execute.
+    for i: 0..slots.count {
+        #pattern ?session := slots[i].pending else {
+            continue;
+        }
+        if !release_session(session) {
+            _ := system_error("Starting prepared terminal sessions");
+            for j: 0..slots.count {
+                discarded := slots[j].pending;
+                slots[j].pending = null;
+                close_session(discarded);
+            }
+            return 0;
+        }
+    }
+    for i: 0..slots.count if slots[i].pending != null {
+        slots[i].retired = slots[i].active;
+        slots[i].active = slots[i].pending;
+        slots[i].pending = null;
+    }
+    for i: 0..slots.count if slots[i].retired != null {
+        close_session(slots[i].retired);
+        slots[i].retired = null;
+    }
+    return 1;
+}
+pty_start :: (command: cstr, cols: s32, rows: s32) -> s32 {
+    runtime_only();
+    if pty_prepare(command, cols, rows) == 0 return 0;
+    return pty_commit();
+}
+pty_read :: (data: [*]u8, capacity: s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    #pattern ?session := slots[selected].active else {
+        return 0;
+    }
+    if session.master < 0 || capacity <= 0 return 0;
+    if session.input_head < session.input.count _ := flush_input(session);
+    while true {
+        count := read(session.master, cast(usize) data, cast(usize) capacity);
+        if count > 0 return cast(s32) count;
+        // EAGAIN: nothing yet. EIO: every slave descriptor has closed.
+        if count < 0 && errno() == EINTR continue;
+        return 0;
+    }
+}
+pty_send :: (data: [*]const u8, length: s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    #pattern ?session := slots[selected].active else {
+        return 0;
+    }
+    if session.master < 0 || length < 0 ||
+       (length != 0 && cast(usize) data == 0)
+        return 0;
+    if session.input.count - session.input_head + cast(ssize) length > INPUT_LIMIT return 0;
+    for i: 0..length session.input.push(data[i]);
+    if !flush_input(session) return 0;
+    return 1;
+}
+pty_resize :: (cols: s32, rows: s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    #pattern ?session := slots[selected].active else {
+        set_errno(EINVAL);
+        return system_error("Resizing terminal shell");
+    }
+    if cols < 1 || cols > 512 || rows < 1 || rows > 256 {
+        set_errno(EINVAL);
+        return system_error("Resizing terminal shell");
+    }
+    // The kernel signals SIGWINCH to the terminal's foreground process group.
+    size: Window_Size = .{ cast(u16) rows, cast(u16) cols, 0, 0 };
+    if ioctl(session.master, TIOCSWINSZ, cast(usize) &size) != 0
+        return system_error("Resizing terminal shell");
+    return 1;
+}
+pty_status :: (code: *s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    #pattern ?session := slots[selected].active else {
+        return -1;
+    }
+    reap(session, 0);
+    if !session.exited return 0;
+    code.* = session.exit_code;
+    return 1;
+}
+pty_close :: () {
+    runtime_only();
+    ensure_slots();
+    slot := &slots[selected];
+    previous := slot.active;
+    slot.active = null;
+    pty_discard();
+    close_session(previous);
+}
+pty_select :: (id: s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    if id < 0 || cast(ssize) id >= slots.count || (id != 0 && !slots[id].allocated) {
+        set_errno(EINVAL);
+        return system_error("Selecting terminal session");
+    }
+    selected = id;
+    return 1;
+}
+pty_selected :: () -> s32 {
+    runtime_only();
+    return selected;
+}
+pty_create :: (command: cstr, cols: s32, rows: s32) -> s32 {
+    runtime_only();
+    return pty_create_at(command, "", cols, rows);
+}
+pty_create_at :: (command: cstr, directory: cstr, cols: s32, rows: s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    id: s32 = 1;
+    while cast(ssize) id < slots.count && slots[id].allocated id += 1;
+    if cast(ssize) id == slots.count slots.push(.{});
+    previous := selected;
+    slots[id].allocated = true;
+    selected = id;
+    success := pty_prepare_at(command, directory, cols, rows) != 0 && pty_commit() != 0;
+    selected = previous;
+    if !success {
+        slots[id].allocated = false;
+        return 0;
+    }
+    return id;
+}
+pty_destroy :: (id: s32) -> s32 {
+    runtime_only();
+    ensure_slots();
+    if id < 0 || cast(ssize) id >= slots.count || (id != 0 && !slots[id].allocated) {
+        set_errno(EINVAL);
+        return system_error("Destroying terminal session");
+    }
+    previous := selected;
+    selected = id;
+    pty_close();
+    slots[id].allocated = false;
+    selected = previous;
+    if previous == id selected = 0;
+    return 1;
+}
+close_sessions :: () {
+    runtime_only();
+    ensure_slots();
+    for i: 0..slots.count {
+        selected = cast(s32) i;
+        pty_close();
+        slots[i].allocated = false;
+    }
+    slots.reset();
+    selected = 0;
+}
+
+}
+
+cstring_view :: (data: [*]const u8) -> cstr #magic "string_from_raw_parts";

@@ -49,10 +49,8 @@ close :: (state: *State) {
 
 /// Owned result; release it after passing it to the native layer.
 launch_command :: (cfg: *const C.Config) -> str {
-    if cfg.command.count > 0  return cfg.command.clone();
-    if cfg.shell == "cmd"     return "cmd.exe /d".clone();
-    if cfg.shell == "nushell" return "nu.exe".clone();
-    return "powershell.exe -NoLogo".clone();
+    if cfg.command.count > 0 return cfg.command.clone();
+    return H.shell_command(cfg.shell);
 }
 
 /// Borrowed fixed storage; valid until the next reload attempt.

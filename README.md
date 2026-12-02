@@ -32,6 +32,45 @@ glosso compile first.glo --cache-dir=build/cache
 .\build\wst.exe
 ```
 
+## Linux (Wayland and X11)
+
+wst also builds with a Linux GNU Glosso compiler. On Linux it runs shells on a
+POSIX pseudo-terminal, draws through `Gui`'s GLFW/OpenGL backend on Wayland or
+X11 (set `GLOSSO_GUI_PLATFORM=x11` or `wayland` to choose), and finds fonts
+through fontconfig's `fc-match`. It requires GLFW 3.4, OpenGL, `/bin/sh`,
+fontconfig, and Git for the build-time SDK patches.
+
+```sh
+glosso compile first.glo --cache-dir=build/cache
+./build/wst
+```
+
+The Linux implementation lives in `src/linux_pty.glo`, `src/linux_gui.glo`,
+`src/linux_fonts.glo`, `src/linux_shaping.glo` and `src/linux_emoji.glo`;
+`src/native.glo` selects them in place of the Windows modules. Configuration
+is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
+
+- `shell` is `default` (the login shell from `$SHELL`, else `/bin/sh`), `bash`,
+  `zsh`, `fish`, `nushell` or `sh`. `command` lines run through `/bin/sh -c`,
+  and `starting_directory` accepts a leading `~`. Shells see
+  `TERM=xterm-256color` and `COLORTERM=truecolor`.
+- The default `font_family` is fontconfig's `monospace`. Proportional chrome
+  uses `sans-serif`, and missing glyphs fall back to Korean, Japanese and emoji
+  fonts that `fc-match` finds. `Gui` rasterizes TrueType and CFF outlines, so
+  variable CFF2 and color-bitmap fonts are skipped.
+- The compositor draws the window frame, so move the window with it. A double
+  click on wst's header still toggles maximize. Wayland has no window menu.
+  Wayland has no window opacity protocol either, so the build patches `Gui`
+  (`vendor/glosso/gui-wayland-opacity.patch`) to request a transparent surface
+  and present `window_opacity` as premultiplied alpha.
+- `Gui`'s Linux backend drives one window per process. Tabs reorder within the
+  header, but dragging a tab out of the window keeps it in place.
+- Linux has no OpenType shaper in the toolchain, so programming ligatures and
+  color emoji are not drawn; emoji use an outline emoji font when one exists.
+- `test` runs the platform-independent tests and the smoke test. Tests that
+  need ConPTY, Win32 or Windows shell configurations run only on Windows, and
+  `release` packages only the Windows build.
+
 `first.glo` follows the compile-time build-script pattern used by `fls`,
 `glofmt`, and `glolsp`: it uses `Compiler.Build_Profile` and `compile_file`,
 then suppresses its own executable output. The default task builds an optimized

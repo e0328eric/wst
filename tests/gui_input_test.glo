@@ -5,6 +5,13 @@ T :: #import "../src/platform_types.glo";
 N :: #import "../src/native.glo";
 #import "Io";
 
+// Keypad plus: a Windows set-1 scancode, or on Linux an X11 keycode (evdev 78 + 8),
+// which GLFW reports when no Wayland window is open.
+#if OUT.os == .Windows {
+    KEYPAD_PLUS_SCANCODE :: 16#4e;
+} else {
+    KEYPAD_PLUS_SCANCODE :: 86;
+}
 check :: (ok: bool, message: str) {
     if !ok {
         print("FAIL: {}\n", message);
@@ -78,7 +85,7 @@ main :: () {
     );
     empty();
 
-    key(.Equal, .Ctrl, 16#4e);
+    key(.Equal, .Ctrl, KEYPAD_PLUS_SCANCODE);
     event = next();
     check(
         event.kind == 1 && event.a == 107 && event.b == 2,

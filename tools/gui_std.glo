@@ -55,7 +55,8 @@ apply_patch :: (stage: str, patch: str) -> bool {
         patch,
         .working_directory = stage,
         .capture_and_return_output = true,
-        .no_window = true
+        // POSIX has no console windows; Process reports the flag unsupported there.
+        .no_window = EXEC.os == .Windows
     ) == {
     case .Ok(done);
         defer done.free();
@@ -80,7 +81,12 @@ apply_patch :: (stage: str, patch: str) -> bool {
     needs_glyph_runs := contains_source(glyph_source, "g->runs=malloc(capacity*sizeof(*g->runs));") &&
         !contains_source(glyph_source, "realloc(g->runs,");
     needs_windows := !contains_source("Gui/Window.glo", "select_window ::");
-    if !needs_memory && !needs_gpu && !needs_emoji && !needs_glyph_runs && !needs_windows return original;
+    // Linux Gui programs must start through the loader of the glibc they link.
+    needs_loader := EXEC.os == .Linux && !contains_source("Gui/Backend.glo", "--dynamic-linker=");
+    // Wayland has no window opacity; the GL renderer presents premultiplied alpha.
+    needs_opacity := EXEC.os == .Linux && !contains_source("Gui/native/renderer_gl.c", "gui_set_surface_opacity");
+    if !needs_memory && !needs_gpu && !needs_emoji && !needs_glyph_runs && !needs_windows && !needs_loader && !needs_opacity
+        return original;
 
     stage.* = create_stage(root);
     staged := path_join(stage.path, "std");
@@ -105,6 +111,13 @@ apply_patch :: (stage: str, patch: str) -> bool {
     }
     if needs_windows && !apply_patch(stage.path, path_join(root, "vendor/glosso/gui-multi-window.patch")) {
         print("wst build: could not apply gui-multi-window.patch; install Git and select a compatible Glosso SDK.\n");
+        stage.free();
+        exit(1);
+    }
+    if needs_loader && !apply_patch(stage.path, path_join(root, "vendor/glosso/gui-glibc-loader.patch"))
+        print("wst build: Gui glibc loader backport unavailable; the executable uses the default loader.\n");
+    if needs_opacity && !apply_patch(stage.path, path_join(root, "vendor/glosso/gui-wayland-opacity.patch")) {
+        print("wst build: could not apply gui-wayland-opacity.patch; install Git and select a compatible Glosso SDK.\n");
         stage.free();
         exit(1);
     }

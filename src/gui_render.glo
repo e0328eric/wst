@@ -4,13 +4,18 @@ G :: #import "Gui";
 GN :: #import "Gui/Native";
 Types :: #import "platform_types.glo";
 Colors :: #import "colors.glo";
-S :: #import "windows_shaping.glo";
+#if OUT.os == .Windows {
+    S :: #import "windows_shaping.glo";
+    #import "windows_fonts.glo";
+} else {
+    S :: #import "linux_shaping.glo";
+    #import "linux_fonts.glo";
+}
 Glyph_Font :: #import "glyph_font.glo";
 #import "Unicode";
 Emoji_Render :: #import "emoji_render.glo";
 Kitty :: #import "kitty_store.glo";
 Terminal :: #import "terminal.glo";
-#import "windows_fonts.glo";
 #import "Format";
 #import "Io";
 #import "Math/Core";
@@ -26,8 +31,22 @@ Terminal :: #import "terminal.glo";
 };
 
 bytes_view :: (data: [*]const u8, count: ssize) -> []const u8 #magic "slice_from_pointer";
-kernel32 :: #library,system "kernel32";
-GetLastError :: () -> u32 #foreign kernel32;
+#if OUT.os == .Windows {
+    kernel32 :: #library,system "kernel32";
+    GetLastError :: () -> u32 #foreign kernel32;
+    // Proportional chrome text, the fallback chain tried in order for glyphs
+    // the terminal font lacks, and the face whose vertical ink needs room.
+    UI_FAMILY :: "Segoe UI";
+    FALLBACK_FAMILIES :: .["Malgun Gothic", "Yu Gothic", "Segoe UI Emoji"];
+    EMOJI_FAMILY :: "Segoe UI Emoji";
+} else {
+    libc :: #library "c";
+    GetLastError :: () -> s32 #foreign libc "getpid";
+    // fontconfig patterns: scripts by language, then emoji outlines.
+    UI_FAMILY :: "sans-serif";
+    FALLBACK_FAMILIES :: .[":lang=ko", ":lang=ja", "emoji"];
+    EMOJI_FAMILY :: "emoji";
+}
 
 // Glosso can evaluate a read of an initially empty global during #assert.
 // Keep public renderer state queries tied to the running application.
@@ -223,12 +242,12 @@ prepare :: (family: str, size: s32, scale: f32, result: *Prepared) -> bool {
         discard(&next);
         return false;
     }
-    next.ui = load_face("Segoe UI", 16, scale, 0, &metrics, 0, &next.ui_face.face);
+    next.ui = load_face(UI_FAMILY, 16, scale, 0, &metrics, 0, &next.ui_face.face);
     if !G.font_valid(next.ui) {
         discard(&next);
         return false;
     }
-    next.ui_small = load_face("Segoe UI", 13, scale, 0, &metrics, 0, &next.small_face.face);
+    next.ui_small = load_face(UI_FAMILY, 13, scale, 0, &metrics, 0, &next.small_face.face);
     if !G.font_valid(next.ui_small) {
         discard(&next);
         return false;
@@ -589,7 +608,7 @@ load_face :: (
     }
     defer native_release_face(face);
     defer native_free(&data);
-    if family == "Segoe UI Emoji" include_vertical_ink(&data);
+    if family == EMOJI_FAMILY include_vertical_ink(&data);
     metrics.* = data;
     metrics.bytes = 0;
     if data.units <= 0 {
@@ -641,7 +660,7 @@ ensure_glyph_font :: (font: G.Font, cp: u32) {
     face.checked[slot] = cp;
     if native_has_glyph(face.face, cp) return;
     for i: 0..chain.attempted if native_has_glyph(chain.faces[i], cp) return;
-    names: [3]str = .["Malgun Gothic", "Yu Gothic", "Segoe UI Emoji"];
+    names: [3]str = FALLBACK_FAMILIES;
     while chain.attempted < 3 {
         i := chain.attempted;
         chain.attempted += 1;
@@ -1213,7 +1232,7 @@ draw_shaped :: (
         data: Font_Data;
         if native_face_data(face, &data) != 0 {
             defer native_free(&data);
-            if live.current.family == "Segoe UI Emoji" include_vertical_ink(&data);
+            if live.current.family == EMOJI_FAMILY include_vertical_ink(&data);
             font.* = Glyph_Font.create(&data, G.font_height(base), live.current.scale);
         }
     }

@@ -1,8 +1,12 @@
-//! Cache Windows color glyphs at their physical cell size. Replay looks up a
+//! Cache native color glyphs at their physical cell size. Replay looks up a
 //! glyph by value so eviction during another pane's draw is safe.
 G :: #import "Gui";
 GN :: #import "Gui/Native";
-Windows :: #import "windows_emoji.glo";
+#if OUT.os == .Windows {
+    Color_Glyphs :: #import "windows_emoji.glo";
+} else {
+    Color_Glyphs :: #import "linux_emoji.glo";
+}
 
 #public Glyph :: struct {
     cp: u32;
@@ -55,7 +59,7 @@ state :: () -> *Window_State #inline,always {
 
 #public close :: () {
     clear();
-    Windows.close();
+    Color_Glyphs.close();
 }
 
 cached_glyph :: (cp: u32, fg: u32, w: s32, h: s32, slots: ssize) -> *Glyph {
@@ -71,7 +75,7 @@ cached_glyph :: (cp: u32, fg: u32, w: s32, h: s32, slots: ssize) -> *Glyph {
     glyph.pixels.reset();
     glyph.* = .{ .cp = cp, .fg = fg, .width = w, .height = h };
     glyph.pixels.resize(cast(ssize)(w * h * 4));
-    if !Windows.rasterize(cp, w, h, fg, glyph.pixels.data) glyph.pixels.reset();
+    if !Color_Glyphs.rasterize(cp, w, h, fg, glyph.pixels.data) glyph.pixels.reset();
     return glyph;
 }
 

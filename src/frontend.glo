@@ -6,7 +6,10 @@ N :: #import "native.glo";
 T :: #import "platform_types.glo";
 Kitty :: #import "kitty_store.glo";
 Config_Paths :: #import "config_paths.glo";
-#import "app_icon.glo";
+#if OUT.os == .Windows {
+    // A Windows icon resource; the Linux desktop entry names the icon instead.
+    #import "app_icon.glo";
+}
 #import "Strings/Utf8";
 #import "Math/Core";
 #export "platform_types.glo";
@@ -73,6 +76,13 @@ open_window :: (
     if G.window_valid(live.window) return N.set_error("A wst window is already open");
     // Prepare the custom frame and font before exposing a visible window.
     flags := G.Window_Flags.High_Dpi | G.Window_Flags.Hidden;
+    #if OUT.os != .Windows {
+        // GLFW's Wayland backend never maps a window created hidden, so a
+        // window that will be shown is created visible.
+        visible := hidden == 0;
+        if #pattern ?saved = placement visible = saved.visible;
+        if visible flags = G.Window_Flags.High_Dpi;
+    }
     if discrete_gpu flags |= G.Window_Flags.High_Performance_Gpu;
     // Gui installs the embedded application icon and refreshes it for monitor DPI.
     live.window = G.create_window(900, 650, "wst | Glosso terminal", flags);

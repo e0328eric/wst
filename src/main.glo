@@ -1,7 +1,10 @@
-//! wst: a small native Windows terminal, with its terminal model in Glosso.
+//! wst: a small native terminal for Windows and Linux (Wayland or X11), with its
+//! terminal model in Glosso.
 P :: #import "platform.glo";
 N :: #import "native.glo";
-Presentation :: #import "gui_presentation.glo";
+#if OUT.os == .Windows {
+    Presentation :: #import "gui_presentation.glo";
+}
 T :: #import "terminal.glo";
 C :: #import "config.glo";
 Colors :: #import "colors.glo";
@@ -24,8 +27,8 @@ Chrome :: #import "chrome.glo";
 #import "Memory/Object";
 
 #comptime {
-    #if OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc {
-        #compile_error "wst requires the Windows x64 MSVC target";
+    #if (OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc) && (OUT.os != .Linux || OUT.abi != .Gnu) {
+        #compile_error "wst requires the Windows x64 MSVC or Linux GNU target";
     }
 }
 
@@ -81,9 +84,33 @@ clipboard_storage: [1048576]u8;
 render_cells: [512 * 256]P.Render_Cell;
 output_buffer: [4096]u8;
 performance_frequency: s64;
-clock_library :: #library,system "kernel32";
-clock_counter :: (value: *s64) -> s32 #foreign clock_library "QueryPerformanceCounter";
-clock_frequency :: (value: *s64) -> s32 #foreign clock_library "QueryPerformanceFrequency";
+#if OUT.os == .Windows {
+    clock_library :: #library,system "kernel32";
+    clock_counter :: (value: *s64) -> s32 #foreign clock_library "QueryPerformanceCounter";
+    clock_frequency :: (value: *s64) -> s32 #foreign clock_library "QueryPerformanceFrequency";
+    // Commands for the smoke test's shell sessions.
+    SMOKE_ECHO :: "cmd.exe /d /q /c echo GLOSSO_ST_WIN_OK";
+    SMOKE_EXIT :: "cmd.exe /d /q /c exit 0";
+} else {
+    clock_library :: #library "c";
+    Clock_Value :: struct #c_call {
+        seconds: s64;
+        nanoseconds: s64;
+    }
+    clock_gettime :: (clock: s32, value: *Clock_Value) -> s32 #foreign clock_library "clock_gettime";
+    clock_counter :: (value: *s64) -> s32 {
+        now: Clock_Value;
+        result := clock_gettime(1, &now); // CLOCK_MONOTONIC
+        value.* = now.seconds * 1000000000 + now.nanoseconds;
+        return cast(s32)(result == 0);
+    }
+    clock_frequency :: (value: *s64) -> s32 {
+        value.* = 1000000000;
+        return 1;
+    }
+    SMOKE_ECHO :: "echo GLOSSO_ST_WIN_OK";
+    SMOKE_EXIT :: "exit 0";
+}
 clamp :: (n: s32, low: s32, high: s32) -> s32 {
     if n < low  return low;
     if n > high return high;
@@ -232,6 +259,15 @@ paste_clipboard :: (t: *T.Terminal, s: *Selection, exited: bool) -> bool {
 }
 
 help :: () {
+    #if OUT.os != .Windows {
+        print("wst: Linux terminal written in Glosso\n");
+        print("Usage: wst [--shell default|bash|zsh|fish|nushell|sh] [--config PATH]\n");
+        print(
+            "              [--profile ID] [--command COMMAND] [--hold] [--smoke-test [--capture BMP]] [--help]\n"
+        );
+        print("Configuration: ./config.lua, then $XDG_CONFIG_HOME/wst/config.lua (~/.config/wst/config.lua).\n");
+        return;
+    }
     print("wst: Windows terminal written in Glosso\n");
     print("Usage: wst [--shell powershell|cmd|nushell] [--config PATH]\n");
     print(
@@ -255,14 +291,16 @@ smoke_test :: (cfg: *C.Config, capture_path: str, discrete_gpu: bool) {
         discrete_gpu
     ) != 0;
     defer P.close();
-    print("wst D3D11 adapter: {}\n", Presentation.adapter_name().to_string());
+    #if OUT.os == .Windows {
+        print("wst D3D11 adapter: {}\n", Presentation.adapter_name().to_string());
+    }
     #assert install_keybindings(cfg), "install Lua keyboard shortcuts";
     P.set_colors(cfg.selection_fg, cfg.selection_bg, cfg.cursor_text);
     P.set_ligatures(cfg.font_ligatures);
     t: T.Terminal;
     T.init(&t, 80, 24, 100, cfg.foreground, cfg.background);
     defer T.release(&t);
-    #assert P.pty_start("cmd.exe /d /q /c echo GLOSSO_ST_WIN_OK", 80, 24) != 0;
+    #assert P.pty_start(SMOKE_ECHO.c_string(), 80, 24) != 0;
     #assert P.pty_resize(90, 26) != 0;
     T.resize(&t, 90, 26);
     buffer: [65536]u8;
@@ -808,7 +846,7 @@ workspace_smoke :: (
             &book,
             id,
             cfg,
-            "cmd.exe /d /q /c exit 0",
+            SMOKE_EXIT,
             U.columns(layout, cw),
             U.rows(layout, ch)
         );
@@ -927,10 +965,10 @@ main :: () -> s32 {
         else if a == "--config" || a == "--capture" i += 1;
         i += 1;
     }
-    if cfg.shell != "powershell" && cfg.shell != "cmd" && cfg.shell != "nushell" {
+    if !C.valid_shell(cfg.shell) {
         if !smoke
             P.error_dialog(
-                tprint("Unknown shell: {}\nChoose powershell, cmd, or nushell.", cfg.shell).c_string()
+                tprint("Unknown shell: {}\nChoose {}.", cfg.shell, C.SHELL_CHOICES).c_string()
             );
         exit(2);
     }
@@ -1092,6 +1130,10 @@ cancel_tab_drag :: (app: *App_Window) {
 
 detach_tab :: (source: *App_Window, index: s32, screen: N.Point) -> bool {
     if source.workspace.count == 1 return N.position_window(screen);
+    #if OUT.os != .Windows {
+        // Gui's Linux backend drives one window per process; the tab stays.
+        return true;
+    }
     visible := N.window_visible();
     if #pattern ?target = new(App_Window) {
         target.cfg = C.clone(&source.cfg);

@@ -64,7 +64,22 @@ release :: (launch: *Launch) {
 
 command :: (shell: str, override: str) -> str {
     if override.count > 0 return override.clone();
-    if shell == "cmd"     return "cmd.exe /d".clone();
-    if shell == "nushell" return "nu.exe".clone();
-    return "powershell.exe -NoLogo".clone();
+    return shell_command(shell);
+}
+
+/// Owned command line that starts a configured shell name.
+#public shell_command :: (shell: str) -> str {
+    #if OUT.os == .Windows {
+        if shell == "cmd"     return "cmd.exe /d".clone();
+        if shell == "nushell" return "nu.exe".clone();
+        return "powershell.exe -NoLogo".clone();
+    } else {
+        // Linux command lines run through /bin/sh -c; exec replaces that shell.
+        if shell == "bash"    return "exec bash".clone();
+        if shell == "zsh"     return "exec zsh".clone();
+        if shell == "fish"    return "exec fish".clone();
+        if shell == "nushell" return "exec nu".clone();
+        if shell == "sh"      return "exec sh".clone();
+        return "exec \"${SHELL:-/bin/sh}\"".clone();
+    }
 }

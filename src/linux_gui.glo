@@ -1,0 +1,540 @@
+//! Linux window services missing from std.Gui's public API, implemented through
+//! the GLFW window Gui already owns. Wayland gives clients no global positions,
+//! window moves or system menus, so those services degrade to what the
+//! compositor allows; X11 keeps window positions. Gui owns event and render state.
+P :: #import "linux_pty.glo";
+#import "Strings/Utf8";
+#import "Format";
+#import "Io";
+#import "Math/Core";
+
+scene :: #library,system "glosso_scene_runtime";
+
+#public Rect :: struct #c_call {
+    left: s32;
+    top: s32;
+    right: s32;
+    bottom: s32;
+}
+#public Point :: struct #c_call {
+    x: s32;
+    y: s32;
+}
+/// Restorable window state across a graphics-device recovery.
+#public Window_Placement :: struct #c_call {
+    x: s32;
+    y: s32;
+    width: s32;
+    height: s32;
+    maximized: bool;
+    visible: bool;
+    position_known: bool;
+}
+
+// Gui's Linux backend and the GLFW library it links.
+platform_window :: () -> usize #foreign scene "platform_window";
+platform_content_scale :: () -> f32 #foreign scene "platform_content_scale";
+#public window_close_requested :: () -> bool #foreign scene "platform_close_requested";
+glfwGetPlatform :: () -> s32 #foreign scene "glfwGetPlatform";
+glfwGetWindowAttrib :: (window: usize, attribute: s32) -> s32 #foreign scene "glfwGetWindowAttrib";
+glfwShowWindow :: (window: usize) #foreign scene "glfwShowWindow";
+glfwFocusWindow :: (window: usize) #foreign scene "glfwFocusWindow";
+glfwIconifyWindow :: (window: usize) #foreign scene "glfwIconifyWindow";
+glfwMaximizeWindow :: (window: usize) #foreign scene "glfwMaximizeWindow";
+glfwRestoreWindow :: (window: usize) #foreign scene "glfwRestoreWindow";
+glfwSetWindowShouldClose :: (window: usize, value: s32) #foreign scene "glfwSetWindowShouldClose";
+glfwGetWindowPos :: (window: usize, x: *s32, y: *s32) #foreign scene "glfwGetWindowPos";
+glfwSetWindowPos :: (window: usize, x: s32, y: s32) #foreign scene "glfwSetWindowPos";
+glfwGetWindowSize :: (window: usize, width: *s32, height: *s32) #foreign scene "glfwGetWindowSize";
+glfwSetWindowSize :: (window: usize, width: s32, height: s32) #foreign scene "glfwSetWindowSize";
+glfwGetFramebufferSize :: (window: usize, width: *s32, height: *s32) #foreign scene "glfwGetFramebufferSize";
+glfwSetWindowSizeLimits :: (
+    window: usize,
+    min_width: s32,
+    min_height: s32,
+    max_width: s32,
+    max_height: s32
+) #foreign scene "glfwSetWindowSizeLimits";
+glfwSetWindowOpacity :: (window: usize, opacity: f32) #foreign scene "glfwSetWindowOpacity";
+// From vendor/glosso/gui-wayland-opacity.patch: premultiplied alpha for Wayland surfaces.
+gui_set_surface_opacity :: (opacity: f32) -> bool #foreign scene "gui_set_surface_opacity";
+glfwCreateStandardCursor :: (shape: s32) -> usize #foreign scene "glfwCreateStandardCursor";
+glfwDestroyCursor :: (cursor: usize) #foreign scene "glfwDestroyCursor";
+glfwSetCursor :: (window: usize, cursor: usize) #foreign scene "glfwSetCursor";
+glfwGetKeyName :: (key: s32, scancode: s32) -> [*]const u8 #foreign scene "glfwGetKeyName";
+
+GLFW_FOCUSED :: 16#20001;
+GLFW_VISIBLE :: 16#20004;
+GLFW_MAXIMIZED :: 16#20008;
+GLFW_HOVERED :: 16#2000b;
+GLFW_DONT_CARE :: -1;
+GLFW_KEY_UNKNOWN :: -1;
+GLFW_ARROW_CURSOR :: 16#36001;
+GLFW_IBEAM_CURSOR :: 16#36002;
+GLFW_RESIZE_EW_CURSOR :: 16#36005;
+GLFW_RESIZE_NS_CURSOR :: 16#36006;
+GLFW_PLATFORM_WAYLAND :: 16#60003;
+DOUBLE_CLICK_MS :: 500;
+
+#public Window_Context :: struct {
+    #private {
+        window: usize;
+        // Standard cursors belong to GLFW, which Gui terminates with its window.
+        cursors: [4]usize;
+        cursor: s32 = -1;
+        opacity_value: f32 = 1;
+        drag_tick: u64;
+        drag_point: Point;
+    }
+}
+#public Empty_Window_Context :: Window_Context.{};
+
+default_window_context: Window_Context;
+active_window_context: ?*Window_Context;
+
+window_context :: () -> *Window_Context {
+    if #pattern ?selected = active_window_context return selected;
+    return &default_window_context;
+}
+
+wayland :: () -> bool {
+    return platform_window() != 0 && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND;
+}
+
+/// Window (screen) units per framebuffer pixel. Wayland and Gui's High_Dpi
+/// windows report sizes in logical units; wst measures physical pixels.
+units_per_pixel :: () -> f32 {
+    window := platform_window();
+    if window == 0 return 1;
+    width, height, pixels, rows: s32;
+    glfwGetWindowSize(window, &width, &height);
+    glfwGetFramebufferSize(window, &pixels, &rows);
+    if width <= 0 || pixels <= 0 return 1;
+    return cast(f32) width / cast(f32) pixels;
+}
+
+failure :: (operation: str, reason: str) -> s32 {
+    return P.set_error(tprint("{} failed: {}", operation, reason).c_string());
+}
+
+set_cursor :: (shape: s32) {
+    window := platform_window();
+    state := window_context();
+    if window == 0 || state.window != window || shape == state.cursor return;
+    shapes: [4]s32 = .[GLFW_IBEAM_CURSOR, GLFW_RESIZE_EW_CURSOR, GLFW_RESIZE_NS_CURSOR, GLFW_ARROW_CURSOR];
+    if state.cursors[shape] == 0 state.cursors[shape] = glfwCreateStandardCursor(shapes[shape]);
+    glfwSetCursor(window, state.cursors[shape]);
+    state.cursor = shape;
+}
+
+#public {
+
+/// The context must stay at a stable address until its window is unbound.
+select_window :: (value: ?*Window_Context) {
+    active_window_context = value;
+}
+
+gui_bind :: () -> s32 {
+    window := platform_window();
+    if window == 0 return failure("Attaching Gui window services", "no open window");
+    state := window_context();
+    if state.window == window return 1;
+    gui_unbind();
+    state.window = window;
+    // Matches the Windows frontend's minimum client of 320 x 200 DIPs.
+    glfwSetWindowSizeLimits(window, 320, 200, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    return 1;
+}
+presentation_composed :: () -> bool {
+    return true;
+}
+gui_unbind :: () {
+    state := window_context();
+    if state.window != 0 && state.window == platform_window() {
+        glfwSetCursor(state.window, 0);
+        for cursor: state.cursors if cursor != 0 glfwDestroyCursor(cursor);
+    }
+    state.* = .{};
+}
+
+/// Requested opacity of the current window. Wayland has no window opacity
+/// protocol, so Gui presents the frame with premultiplied alpha there.
+window_opacity :: () -> f32 {
+    state := window_context();
+    if state.window == 0 || state.window != platform_window() return 1;
+    return state.opacity_value;
+}
+set_window_opacity :: (value: f32) -> s32 {
+    if !is_finite(value) || value < 0.1 || value > 1
+        return failure("Setting window opacity", "invalid value");
+    window := platform_window();
+    if window == 0 return failure("Setting window opacity", "no open window");
+    state := window_context();
+    if state.window == window && state.opacity_value == value return 1;
+    if !wayland() glfwSetWindowOpacity(window, value);
+    else if !gui_set_surface_opacity(value) return failure("Setting window opacity", "surface has no alpha channel");
+    state.opacity_value = value;
+    return 1;
+}
+
+/// The compositor draws the native frame; wst's header stays client-side.
+configure_chrome :: (background: u32) -> s32 {
+    if platform_window() == 0 return failure("Styling terminal window", "no open window");
+    return 1;
+}
+window_show :: (startup: bool = true) -> s32 {
+    window := platform_window();
+    if window == 0 return failure("Showing terminal window", "no open window");
+    glfwShowWindow(window);
+    return 1;
+}
+save_window_placement :: (placement: *Window_Placement) -> s32 {
+    window := platform_window();
+    if window == 0 return failure("Reading terminal window placement", "no open window");
+    placement.* = .{};
+    glfwGetWindowSize(window, &placement.width, &placement.height);
+    placement.maximized = glfwGetWindowAttrib(window, GLFW_MAXIMIZED) != 0;
+    placement.visible = glfwGetWindowAttrib(window, GLFW_VISIBLE) != 0;
+    if !wayland() {
+        glfwGetWindowPos(window, &placement.x, &placement.y);
+        placement.position_known = true;
+    }
+    return 1;
+}
+restore_window_placement :: (placement: *const Window_Placement) -> s32 {
+    window := platform_window();
+    if window == 0 return failure("Restoring terminal window placement", "no open window");
+    if placement.width > 0 && placement.height > 0
+        glfwSetWindowSize(window, placement.width, placement.height);
+    if placement.position_known && !wayland() glfwSetWindowPos(window, placement.x, placement.y);
+    if placement.maximized glfwMaximizeWindow(window);
+    if placement.visible   glfwShowWindow(window);
+    return 1;
+}
+window_maximized :: () -> s32 {
+    window := platform_window();
+    if window == 0 return 0;
+    return glfwGetWindowAttrib(window, GLFW_MAXIMIZED);
+}
+/// 1=minimize, 2=toggle maximize, 3=request the ordinary Gui close event.
+window_action :: (action: s32) -> s32 {
+    window := platform_window();
+    if window == 0 return failure("Controlling terminal window", "no open window");
+    if action == 1 glfwIconifyWindow(window);
+    else if action == 2 {
+        if glfwGetWindowAttrib(window, GLFW_MAXIMIZED) != 0 glfwRestoreWindow(window);
+        else                                              glfwMaximizeWindow(window);
+    } else if action == 3 glfwSetWindowShouldClose(window, 1);
+    else return failure("Controlling terminal window", "invalid action");
+    return 1;
+}
+/// GLFW cannot start a compositor move, so the native frame moves the window.
+/// A double click on wst's header still toggles maximize as on Windows.
+window_drag :: (x: s32, y: s32) -> s32 {
+    if platform_window() == 0 return failure("Moving terminal window", "no open window");
+    state := window_context();
+    now := P.ticks();
+    distance := 4 * window_dpi() / 96;
+    dx := x - state.drag_point.x;
+    if dx < 0 dx = -dx;
+    dy := y - state.drag_point.y;
+    if dy < 0 dy = -dy;
+    double_click := state.drag_tick != 0 && now - state.drag_tick <= DOUBLE_CLICK_MS &&
+        dx <= distance && dy <= distance;
+    state.drag_tick = now;
+    state.drag_point = .{ x, y };
+    if double_click {
+        state.drag_tick = 0;
+        return window_action(2);
+    }
+    return 1;
+}
+
+drag_threshold :: () -> Point {
+    pixels := 4 * window_dpi() / 96;
+    if pixels < 1 pixels = 1;
+    return .{ pixels, pixels };
+}
+
+/// Screen points are physical pixels. Wayland hides the window's position, so
+/// there the window's own client origin stands in for the screen origin.
+client_to_screen :: (x: s32, y: s32, point: *Point) -> bool {
+    window := platform_window();
+    point.* = .{ x, y };
+    if window == 0 return false;
+    if wayland() return true;
+    left, top: s32;
+    glfwGetWindowPos(window, &left, &top);
+    scale := units_per_pixel();
+    point.x += cast(s32)(cast(f32) left / scale);
+    point.y += cast(s32)(cast(f32) top / scale);
+    return true;
+}
+
+screen_to_client :: (window: usize, point: *Point) -> bool {
+    if window == 0 || window != platform_window() return false;
+    if wayland() return true;
+    left, top: s32;
+    glfwGetWindowPos(window, &left, &top);
+    scale := units_per_pixel();
+    point.x -= cast(s32)(cast(f32) left / scale);
+    point.y -= cast(s32)(cast(f32) top / scale);
+    return true;
+}
+
+/// Gui on Linux drives one window, so a point is either inside it or outside wst.
+window_at :: (point: Point) -> usize {
+    window := platform_window();
+    if window == 0 return 0;
+    client := point;
+    if !screen_to_client(window, &client) return 0;
+    width, height: s32;
+    glfwGetFramebufferSize(window, &width, &height);
+    if client.x < 0 || client.y < 0 || client.x >= width || client.y >= height return 0;
+    return window;
+}
+
+position_window :: (point: Point) -> bool {
+    window := platform_window();
+    if window == 0 return false;
+    if wayland() return true;
+    scale := units_per_pixel();
+    x := cast(s32)(cast(f32)(point.x - 48 * window_dpi() / 96) * scale);
+    y := cast(s32)(cast(f32)(point.y - 18 * window_dpi() / 96) * scale);
+    if glfwGetWindowAttrib(window, GLFW_MAXIMIZED) != 0 glfwRestoreWindow(window);
+    glfwSetWindowPos(window, x, y);
+    return true;
+}
+
+activate_window :: (window: usize) {
+    if window != 0 && window == platform_window() glfwFocusWindow(window);
+}
+
+/// Linux has no portable window menu; the native frame provides its commands.
+window_menu :: (x: s32, y: s32) -> s32 {
+    if platform_window() == 0 return failure("Opening terminal window menu", "no open window");
+    return 1;
+}
+/// Gui reports a lost press as a focus change before its synthesized release.
+pointer_release :: (button: s32) -> s32 {
+    if button < 0 || button > 2 return 2;
+    return 1;
+}
+error_dialog :: (message: cstr) {
+    value := "An error occurred.";
+    if cast(usize) message.data != 0 value = message.to_string();
+    eprint("wst: {}\n", value);
+}
+help_dialog :: (message: cstr) {
+}
+gui_window_handle :: () -> usize {
+    return platform_window();
+}
+window_focus :: () -> s32 {
+    window := platform_window();
+    if window != 0 && glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0 return 1;
+    return 0;
+}
+window_visible :: () -> bool {
+    window := platform_window();
+    return window != 0 && glfwGetWindowAttrib(window, GLFW_VISIBLE) != 0;
+}
+window_dpi :: () -> s32 {
+    if platform_window() == 0 return 96;
+    scale := platform_content_scale();
+    if !is_finite(scale) || scale <= 0 return 96;
+    return cast(s32)(96 * scale + 0.5);
+}
+window_minimum :: (width: *s32, height: *s32) -> s32 {
+    if platform_window() == 0 || cast(usize) width == 0 || cast(usize) height == 0
+        return failure("Reading minimum terminal size", "no open window");
+    dpi := window_dpi();
+    width.* = 320 * dpi / 96;
+    height.* = 200 * dpi / 96;
+    return 1;
+}
+/// Width and height are physical client pixels; zero keeps that dimension.
+resize_client :: (width: s32, height: s32) -> s32 {
+    window := platform_window();
+    if window == 0 || width < 0 || height < 0 return failure("Resizing terminal window", "invalid size");
+    if width == 0 && height == 0 return 1;
+    pixels, rows: s32;
+    glfwGetFramebufferSize(window, &pixels, &rows);
+    if width == 0  width = pixels;
+    if height == 0 height = rows;
+    if width <= 0 || height <= 0 || width > 16384 || height > 16384
+        return failure("Resizing terminal window", "invalid size");
+    if width == pixels && height == rows return 1;
+    // A maximized or tiled window keeps the size its compositor chose.
+    if glfwGetWindowAttrib(window, GLFW_MAXIMIZED) != 0 return 1;
+    scale := units_per_pixel();
+    glfwSetWindowSize(
+        window,
+        round_up(cast(f32) width * scale),
+        round_up(cast(f32) height * scale)
+    );
+    return 1;
+}
+grid_client_pixels :: (count: s32, cell: s32, padding: s32, chrome: s32, dpi: s32) -> s32 {
+    if count == 0 return 0;
+    grid := cast(s64) count * cast(s64) cell;
+    inset := 2 * cast(s64) padding + cast(s64) chrome;
+    logical := (grid * 96 + cast(s64) dpi - 1) / cast(s64) dpi + inset;
+    physical := (logical * cast(s64) dpi + 95) / 96;
+    scale := cast(f32) dpi / 96.0;
+    // Mirror Clay layout's logical-integer and float scaling conversions.
+    while cast(s64)(cast(f32)(cast(s64)(cast(f32) physical / scale) - inset) * scale) < grid physical += 1;
+    return cast(s32) physical;
+}
+scroll_lines :: () -> s32 {
+    return 3;
+}
+pointer_cursor :: (axis: s32) {
+    if      axis == 1 set_cursor(1);
+    else if axis == 2 set_cursor(2);
+    else              set_cursor(0);
+}
+pointer_arrow :: () {
+    set_cursor(3);
+}
+cancel_pointer :: () {
+}
+
+/// The text a key produces with Shift (1), Ctrl (2) and Alt (4), as the US
+/// layout's control characters define it. The key's own character comes from
+/// the active layout when GLFW can name it.
+key_text :: (key: s32, scancode: s32, mods: s32, output: [*]u32, capacity: s32) -> s32 {
+    if key < 1 || key > 255 || mods < 0 || mods > 7 || capacity < 1 || cast(usize) output == 0
+        return 0;
+    shift := (mods & 1) != 0;
+    control := (mods & 2) != 0;
+    // Ctrl+Alt is AltGr on Windows layouts; without a third level there is no text.
+    if control && (mods & 4) != 0 return 0;
+    if key == 8 {
+        output[0] = 8;
+        if control output[0] = 127;
+        return 1;
+    }
+    if key == 9 || key == 27 {
+        output[0] = cast(u32) key;
+        return 1;
+    }
+    if key == 13 {
+        output[0] = 13;
+        if control output[0] = 10;
+        return 1;
+    }
+    base := layout_character(key, scancode);
+    if base == 0 return 0;
+    if control {
+        value := control_character(base, shift);
+        if value < 0 return 0;
+        output[0] = cast(u32) value;
+        return 1;
+    }
+    if shift base = shifted(base);
+    output[0] = base;
+    return 1;
+}
+
+/// The virtual-key code of a numeric keypad key, which Gui's Linux backend
+/// reports as Unknown or as its main-keyboard counterpart; zero for other keys.
+numpad_key :: (scancode: u32) -> s32 {
+    // GLFW reports evdev codes on Wayland and X keycodes (evdev + 8) on X11.
+    code := scancode;
+    if !wayland() {
+        if code < 8 return 0;
+        code -= 8;
+    }
+    if code == 78 return 107;
+    if code == 74 return 109;
+    if code == 55 return 106;
+    if code == 98 return 111;
+    if code >= 71 && code <= 83 {
+        digits: [13]s32 = .[103, 104, 105, 0, 100, 101, 102, 0, 97, 98, 99, 96, 110];
+        return digits[code - 71];
+    }
+    return 0;
+}
+
+}
+
+round_up :: (value: f32) -> s32 {
+    result := cast(s32) value;
+    if cast(f32) result < value result += 1;
+    return result;
+}
+
+us_characters :: (key: s32) -> u32 {
+    if key == 32                    return 32;
+    if key >= 48 && key <= 57       return cast(u32) key;
+    if key >= 65 && key <= 90       return cast(u32)(key + 32);
+    if key >= 96 && key <= 105      return cast(u32)(key - 48);
+    if key == 106 return #char "*";
+    if key == 107 return #char "+";
+    if key == 109 return #char "-";
+    if key == 110 return #char ".";
+    if key == 111 return #char "/";
+    if key == 186 return #char ";";
+    if key == 187 return #char "=";
+    if key == 188 return #char ",";
+    if key == 189 return #char "-";
+    if key == 190 return #char ".";
+    if key == 191 return #char "/";
+    if key == 192 return #char "`";
+    if key == 219 return #char "[";
+    if key == 220 return #char "\\";
+    if key == 221 return #char "]";
+    if key == 222 return #char "'";
+    return 0;
+}
+
+layout_character :: (key: s32, scancode: s32) -> u32 {
+    fallback := us_characters(key);
+    // Keypad, space and digits keep their meaning on every layout.
+    if fallback == 0 || key == 32 || (key >= 96 && key <= 111) || scancode <= 0 return fallback;
+    name := glfwGetKeyName(GLFW_KEY_UNKNOWN, scancode);
+    if cast(usize) name == 0 return fallback;
+    text := cstring_view(name).to_string();
+    if text.count == 0 return fallback;
+    #pattern ?value := text.rune_at(0) else {
+        return fallback;
+    }
+    scalar := cast(u32) value;
+    if scalar >= #char "A" && scalar <= #char "Z" scalar += 32;
+    return scalar;
+}
+
+shifted :: (base: u32) -> u32 {
+    if base >= #char "a" && base <= #char "z" return base - 32;
+    numbers := ")!@#$%^&*(";
+    if base >= #char "0" && base <= #char "9" return cast(u32) numbers[base - #char "0"];
+    pairs := ";:=+,<-_.>/?`~[{\\|]}'\"";
+    i: ssize;
+    while i + 1 < pairs.count {
+        if cast(u32) pairs[i] == base return cast(u32) pairs[i + 1];
+        i += 2;
+    }
+    if base > 127 {
+        // Non-ASCII letters of other layouts: Unicode's simple uppercase.
+        if (base >= 16#e0 && base <= 16#fe && base != 16#f7) || (base >= 16#3b1 && base <= 16#3c9) ||
+           (base >= 16#430 && base <= 16#44f)
+            return base - 32;
+    }
+    return base;
+}
+
+/// C0 control character of Ctrl+key, or -1 when the chord has none.
+control_character :: (base: u32, shift: bool) -> s32 {
+    if base >= #char "a" && base <= #char "z" return cast(s32)(base - #char "a" + 1);
+    if base == #char "[" return 27;
+    if base == #char "\\" return 28;
+    if base == #char "]" return 29;
+    if base == 32 return 0;
+    if shift && base == #char "2" return 0;
+    if shift && base == #char "6" return 30;
+    if shift && base == #char "-" return 31;
+    return -1;
+}
+
+cstring_view :: (data: [*]const u8) -> cstr #magic "string_from_raw_parts";

@@ -55,6 +55,28 @@ LUA_TABLE :: 5;
 config_error_storage: [4096]u8;
 config_error_count: ssize;
 
+// Shell names the configuration accepts. Windows launches its console
+// shells through ConPTY; Linux launches POSIX shells on a pseudo-terminal,
+// where "default" is the user's login shell from $SHELL.
+#if OUT.os == .Windows {
+    #public DEFAULT_SHELL :: "powershell";
+    #public DEFAULT_FONT_FAMILY :: "Cascadia Mono";
+    #public SHELL_CHOICES :: "'powershell', 'cmd', or 'nushell'";
+} else {
+    #public DEFAULT_SHELL :: "default";
+    // fontconfig resolves the generic family to the system's monospace font.
+    #public DEFAULT_FONT_FAMILY :: "monospace";
+    #public SHELL_CHOICES :: "'default', 'bash', 'zsh', 'fish', 'nushell', or 'sh'";
+}
+#public valid_shell :: (name: str) -> bool {
+    #if OUT.os == .Windows {
+        return name == "powershell" || name == "cmd" || name == "nushell";
+    } else {
+        return name == "default" || name == "bash" || name == "zsh" || name == "fish" ||
+            name == "nushell" || name == "sh";
+    }
+}
+
 #public {
 
 /// Borrowed diagnostic storage, valid until the next load. It survives temporary
@@ -99,9 +121,9 @@ Profile :: struct {
 
 defaults :: () -> Config {
     return .{
-        .shell = "powershell".clone(),
+        .shell = DEFAULT_SHELL.clone(),
         .command = "".clone(),
-        .font_family = "Cascadia Mono".clone(),
+        .font_family = DEFAULT_FONT_FAMILY.clone(),
         .font_size = 16,
         .font_ligatures = true,
         .window_opacity = 1.0,
@@ -252,8 +274,7 @@ read_text :: (state: *void, key: str, destination: *str, allow_empty: bool) -> b
         if allow_empty return bad_field(key, "valid UTF-8 text without NUL bytes (0..32767 bytes)");
         return bad_field(key, "valid UTF-8 text without NUL bytes (1..32767 bytes)");
     }
-    if key == "shell" && text != "powershell" && text != "cmd" && text != "nushell"
-        return bad_field(key, "'powershell', 'cmd', or 'nushell'");
+    if key == "shell" && !valid_shell(text) return bad_field(key, SHELL_CHOICES);
     destination.free();
     destination.* = text.clone();
     return true;
@@ -540,7 +561,7 @@ read_profiles :: (state: *void, cfg: *Config) -> bool {
         p.* = .{
             .id = id.clone(),
             .name = id.clone(),
-            .shell = "powershell".clone(),
+            .shell = DEFAULT_SHELL.clone(),
             .command = "".clone(),
             .starting_directory = "".clone()
         };
@@ -557,8 +578,7 @@ read_profiles :: (state: *void, cfg: *Config) -> bool {
                     return bad_field(field, "a display name of 1..256 UTF-8 bytes");
             } else if key == "shell" {
                 if !read_text(state, field, &p.shell, false) return false;
-                if p.shell != "powershell" && p.shell != "cmd" && p.shell != "nushell"
-                    return bad_field(field, "'powershell', 'cmd', or 'nushell'");
+                if !valid_shell(p.shell) return bad_field(field, SHELL_CHOICES);
             } else if key == "command" {
                 if !read_text(state, field, &p.command, true) return false;
             } else if key == "starting_directory" {

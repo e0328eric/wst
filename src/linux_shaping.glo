@@ -1,0 +1,70 @@
+//! Linux counterpart of the DirectWrite shaping service. No OpenType shaper
+//! ships with the Linux toolchain, so shaping is unavailable: every run keeps
+//! the renderer's per-cell Unicode path, and programming ligatures stay off.
+#import "Math/Core";
+
+#public {
+
+Offset :: struct #c_call {
+    advance: f32;
+    ascender: f32;
+}
+Shaper :: struct {
+    face: usize;
+}
+Run :: struct {
+    changed: bool;
+    clusters: [..]u16;
+    glyphs: [..]u16;
+    advances: [..]f32;
+    offsets: [..]Offset;
+    text_units: [..]u16;
+    text_properties: [..]u16;
+    glyph_properties: [..]u16;
+    nominal_points: [..]u32;
+    nominal_glyphs: [..]u16;
+}
+
+open :: (face: usize, result: *Shaper) -> bool {
+    close(result);
+    return false;
+}
+
+close :: (shaper: *Shaper) {
+    empty: Shaper;
+    shaper.* = empty;
+}
+
+clear_run :: (run: *Run) {
+    run.changed = false;
+    run.clusters.clear();
+    run.glyphs.clear();
+    run.advances.clear();
+    run.offsets.clear();
+    run.text_units.clear();
+    run.text_properties.clear();
+    run.glyph_properties.clear();
+    run.nominal_points.clear();
+    run.nominal_glyphs.clear();
+}
+free_run :: (run: *Run) {
+    run.clusters.free();
+    run.glyphs.free();
+    run.advances.free();
+    run.offsets.free();
+    run.text_units.free();
+    run.text_properties.free();
+    run.glyph_properties.free();
+    run.nominal_points.free();
+    run.nominal_glyphs.free();
+    empty: Run;
+    run.* = empty;
+}
+
+/// Always false: the caller draws the text cell by cell.
+shape :: (shaper: *Shaper, text: str, em_size: f32, result: *Run) -> bool {
+    clear_run(result);
+    return false;
+}
+
+}

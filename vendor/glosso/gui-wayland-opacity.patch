@@ -1,0 +1,101 @@
+diff --git a/std/Gui/native/platform_linux.c b/std/Gui/native/platform_linux.c
+index e7bfc30..197db89 100644
+--- a/std/Gui/native/platform_linux.c
++++ b/std/Gui/native/platform_linux.c
+@@ -215,6 +215,8 @@ bool platform_open(int32_t width,int32_t height,const uint8_t *title,int64_t byt
+     glfwWindowHint(GLFW_VISIBLE,!window_state.hidden);glfwWindowHint(GLFW_FOCUSED,!window_state.hidden);
+     glfwWindowHint(GLFW_SCALE_TO_MONITOR,window_state.high_dpi);glfwWindowHint(GLFW_SCALE_FRAMEBUFFER,window_state.high_dpi);
+     glfwWindowHintString(GLFW_WAYLAND_APP_ID,"org.glosso.gui");
++    /* Wayland has no whole-window opacity; the renderer presents premultiplied alpha instead. */
++    glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER,glfwGetPlatform()==GLFW_PLATFORM_WAYLAND);
+     window_state.window=glfwCreateWindow(width,height,name,NULL,NULL);free(name);
+     if(!window_state.window) {platform_close();return false;}
+     glfwMakeContextCurrent(window_state.window);window_state.swap_interval=-1;
+diff --git a/std/Gui/native/renderer_gl.c b/std/Gui/native/renderer_gl.c
+index 84202e1..d77af3a 100644
+--- a/std/Gui/native/renderer_gl.c
++++ b/std/Gui/native/renderer_gl.c
+@@ -16,20 +16,24 @@ typedef struct { GLuint texture,target; } ColorTarget;
+ typedef struct {
+     ColorTarget display,hdr,bloom[2];
+     GLuint depth,shadow,shadow_target;
+-    GLuint surface_program,shadow_program,bloom_program,blur_program,composite_program,overlay_program;
++    GLuint surface_program,shadow_program,bloom_program,blur_program,composite_program,overlay_program,present_program;
+     GLuint frame_uniform,instance_buffer,overlay_buffer,mesh_vao,overlay_vao,screen_vao;
+     MeshRecord *meshes;uint32_t mesh_capacity;
+     Submission *submissions;GpuInstance *ordered;uint32_t instance_capacity,submission_count;
+     OverlayRect *overlay;uint32_t overlay_capacity,overlay_count;
+     FrameUniform uniform;GuiStats stats;
+     int32_t width,height,bloom_width,bloom_height;uint32_t flags,fps,window_id;
+-    double previous_time,frame_time;float delta;
+-    bool initialized,frame,scene,failed,minimized,input_ready,input_snapshot;
++    double previous_time,frame_time;float delta,opacity;
++    bool initialized,frame,scene,failed,minimized,input_ready,input_snapshot,transparent;
+ } RenderState;
+ static RenderState render;
+ static uint16_t mesh_generations[65535];
+ static uint32_t window_generation;
+ static char diagnostic[1024];
++static const char gl_present_ps[] =
++"#version 330 core\n"
++"in vec2 uv;uniform sampler2D scene;uniform float opacity;out vec4 color;\n"
++"void main() { color=vec4(texture(scene,uv).rgb*opacity,opacity); }\n";
+ static void texture_cleanup(void);
+ _Static_assert(sizeof(GuiVertex)==32 && sizeof(GpuInstance)==160,"GPU vertex layout must match the ABI");
+ _Static_assert(sizeof(GuiMaterial)==40 && offsetof(GuiMaterial,tiling)==36,"Material ABI must match Glosso");
+@@ -125,6 +129,7 @@ static bool pipeline_create(void) {
+     render.blur_program=program(gl_screen_vs,gl_post_ps,"void main() {color=BlurPS();}\n");if(!render.blur_program) return false;
+     render.composite_program=program(gl_screen_vs,gl_post_ps,"void main() {color=CompositePS();}\n");if(!render.composite_program) return false;
+     render.overlay_program=program(gl_overlay_vs,gl_overlay_ps,NULL);if(!render.overlay_program) return false;
++    render.present_program=program(gl_screen_vs,gl_present_ps,NULL);if(!render.present_program) return false;
+     glGenVertexArrays(1,&render.mesh_vao);glGenVertexArrays(1,&render.overlay_vao);glGenVertexArrays(1,&render.screen_vao);
+     if(!create_buffer(&render.frame_uniform,GL_UNIFORM_BUFFER,sizeof(FrameUniform),NULL,GL_STREAM_DRAW)) return false;
+     glBindBufferBase(GL_UNIFORM_BUFFER,0,render.frame_uniform);
+@@ -147,14 +152,15 @@ bool gui_open(int32_t width,int32_t height,const uint8_t *title,int64_t bytes,ui
+     if(!platform_open(width,height,title,bytes,flags)) return false;
+     platform_size(&render.width,&render.height);render.flags=flags;
+     if(!window_targets_create() || !pipeline_create()) {gui_close();return false;}
+-    render.initialized=true;render.window_id=++window_generation;render.previous_time=platform_seconds();return true;
++    render.initialized=true;render.opacity=1;
++    render.transparent=glfwGetWindowAttrib(platform_window(),GLFW_TRANSPARENT_FRAMEBUFFER)!=0;render.window_id=++window_generation;render.previous_time=platform_seconds();return true;
+ }
+ void gui_close(void) {
+     if(platform_window()) {
+         texture_cleanup();
+         for(uint32_t i=0;i<render.mesh_capacity;++i) mesh_destroy(&render.meshes[i]);
+         window_targets_release();glDeleteFramebuffers(1,&render.shadow_target);glDeleteTextures(1,&render.shadow);
+-        GLuint programs[]={render.surface_program,render.shadow_program,render.bloom_program,render.blur_program,render.composite_program,render.overlay_program};
++        GLuint programs[]={render.surface_program,render.shadow_program,render.bloom_program,render.blur_program,render.composite_program,render.overlay_program,render.present_program};
+         for(size_t i=0;i<sizeof(programs)/sizeof(programs[0]);++i) if(programs[i]) glDeleteProgram(programs[i]);
+         GLuint buffers[]={render.frame_uniform,render.instance_buffer,render.overlay_buffer};glDeleteBuffers(3,buffers);
+         GLuint arrays[]={render.mesh_vao,render.overlay_vao,render.screen_vao};glDeleteVertexArrays(3,arrays);
+@@ -319,12 +325,27 @@ void gui_end_frame(void) {
+     gui_scene_end();overlay_flush();render.frame=false;platform_frame_complete();if(render.failed) return;
+     /* Hidden Wayland surfaces are unmapped; their offscreen frames remain capturable. */
+     if(!render.minimized && !(render.flags&GUI_HIDDEN)) {
+-        glBindFramebuffer(GL_READ_FRAMEBUFFER,render.display.target);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+-        glBlitFramebuffer(0,0,render.width,render.height,0,0,render.width,render.height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
++        if(render.transparent) {
++            /* Transparent surfaces are premultiplied; scale the whole frame and its alpha by the opacity. */
++            glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,render.width,render.height);
++            glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glDisable(GL_SCISSOR_TEST);
++            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,render.display.texture);
++            glUseProgram(render.present_program);glUniform1f(glGetUniformLocation(render.present_program,"opacity"),render.opacity);
++            glBindVertexArray(render.screen_vao);glDrawArrays(GL_TRIANGLES,0,3);glBindTexture(GL_TEXTURE_2D,0);
++        } else {
++            glBindFramebuffer(GL_READ_FRAMEBUFFER,render.display.target);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
++            glBlitFramebuffer(0,0,render.width,render.height,0,0,render.width,render.height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
++        }
+         platform_present((render.flags&GUI_VSYNC)!=0);if(!gl_ok("Present composed frame")) {render.failed=true;return;}
+     }
+     double duration=render.fps?1.0/render.fps:0;if(render.minimized && duration<.02) duration=.02;
+     if(duration>0) platform_wait_until(render.frame_time+duration);
+ }
++/* Whole-window opacity for surfaces created with a transparent framebuffer (Wayland). */
++bool gui_set_surface_opacity(float opacity) {
++    if(!render.initialized || !render.transparent) {gui_report("The window surface has no alpha channel");return false;}
++    if(!isfinite(opacity) || opacity<0 || opacity>1) {gui_report("Surface opacity must be from 0 to 1");return false;}
++    render.opacity=opacity;return true;
++}
+ 
+ #include "renderer_api.h"

@@ -1,0 +1,10 @@
+//! Linux counterpart of the DirectWrite color-glyph rasterizer. Without a
+//! color-font renderer, emoji use the ordinary font path and fallback chain.
+
+#public close :: () {
+}
+
+/// Always false: the caller draws the glyph through the normal font path.
+#public rasterize :: (cp: u32, width: s32, height: s32, foreground: u32, rgba: [*]u8) -> bool {
+    return false;
+}

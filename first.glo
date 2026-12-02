@@ -21,10 +21,11 @@ usage :: () {
         #string
             \\usage: glosso compile first.glo --cache-dir=build/cache -- [task] [options]
             \\
-            \\  build [--console]        build build/wst.exe (default: GUI subsystem)
+            \\  build [--console]        build build/wst.exe (build/wst on Linux; default: GUI subsystem)
             \\  run [terminal args...]   build and run wst, waiting for it to exit
             \\  test                     build and run every *_test.glo and smoke-test both GPU preferences
-            \\  release [--version NAME] build a release ZIP with licenses (default: dev)
+            \\                           (Linux runs the platform-independent tests and one smoke test)
+            \\  release [--version NAME] build a Windows release ZIP with licenses (default: dev)
             \\  icon [--output-dir DIR]  regenerate the SVG icon (default output: assets/)
             \\  help                     show this help
             \\
@@ -49,16 +50,45 @@ required :: (path: str) {
     }
 }
 
+/// Executable path of a build artifact: `.exe` on Windows, no suffix on Linux.
+executable_path :: (root: str, name: str) -> str {
+    #if OUT.os == .Windows {
+        return path_join(root, tprint("build/{}.exe", name));
+    } else {
+        return path_join(root, tprint("build/{}", name));
+    }
+}
+
+// Tests that exercise ConPTY, DirectWrite, Win32 windows, Windows shell
+// configurations or the Windows release layout. Linux runs the others.
+windows_only_test :: (stem: str) -> bool {
+    for name: .[
+        "chrome_app_test", "chrome_window_test", "colors_test", "config_reload_app_test",
+        "config_reload_test", "config_test", "config_watch_test", "divider_app_test",
+        "keybinding_modifier_test", "kitty_transport_test", "profile_config_test",
+        "frontend_windows_test", "gui_input_window_test", "gui_recovery_test", "gui_render_test",
+        "icon_test", "keybinding_native_test", "kitty_render_test", "ligature_render_test",
+        "native_reload_test", "native_sessions_test", "native_zoom_test", "platform_test",
+        "pointer_native_test", "profile_app_test", "profile_native_test", "release_test",
+        "render_test", "shell_test", "tab_drag_app_test", "transparency_native_test",
+        "wait_test", "windows_gui_test", "windows_pty_test", "windows_shaping_test",
+        "workspace_app_test", "workspace_reload_test", "workspace_transfer_test"
+    ] if stem == name return true;
+    return false;
+}
+
 compile :: (root: str, source: str, name: str, gui: bool) {
     profile := Build_Profile.create(name);
     options := profile.options();
     options.output = .Executable;
     options.output_directory = path_join(root, "build");
     options.output_name = name;
-    options.optimization_level = .O3;
+    options.optimization_level = .Ozz;
     if build_std.count > 0 options.add_compiler_arg(tprint("--std={}", build_std));
     options.add_compiler_arg(tprint("--cache-dir={}", path_join(root, "build/cache")));
-    if gui options.add_linker_arg("/subsystem:windows");
+    #if OUT.os == .Windows {
+        if gui options.add_linker_arg("/subsystem:windows");
+    }
     profile.set_options(options);
     if compile_file(path_join(root, source), profile) == {
     case .Ok(log);
@@ -86,14 +116,16 @@ build :: (root: str, console: bool = false) {
             exit(1);
         }
     }
-    print("Built {}\n", path_join(root, "build/wst.exe"));
+    print("Built {}\n", executable_path(root, "wst"));
 }
 
 execute :: (root: str, executable: str, args: []const str) {
     command := Command.command_make(executable);
     defer command.destroy();
     command.set_working_directory(root);
-    command.no_window = true;
+    #if EXEC.os == .Windows {
+        command.no_window = true;
+    }
     for arg: args command.add_argument(arg);
     if command.run() == {
     case .Ok(finished);
@@ -149,15 +181,24 @@ tests :: (root: str) {
         }
         names[j] = value;
     }
+    ran: ssize;
     for name: names {
-        print("Compiling {}\n", name);
         stem := name[..(name.count - 4)];
+        #if OUT.os != .Windows {
+            if windows_only_test(stem) continue;
+        }
+        print("Compiling {}\n", name);
         compile(root, tprint("tests/{}", name), stem, false);
-        execute(root, path_join(root, tprint("build/{}.exe", stem)), .[]);
+        execute(root, executable_path(root, stem), .[]);
+        ran += 1;
     }
-    execute(root, path_join(root, "build/wst.exe"), .["--smoke-test"]);
-    execute(root, path_join(root, "build/wst.exe"), .["--smoke-test", "--discrete-gpu"]);
-    print("All {} test programs and both application smoke tests passed.\n", names.count);
+    execute(root, executable_path(root, "wst"), .["--smoke-test"]);
+    #if OUT.os == .Windows {
+        execute(root, executable_path(root, "wst"), .["--smoke-test", "--discrete-gpu"]);
+        print("All {} test programs and both application smoke tests passed.\n", ran);
+    } else {
+        print("All {} test programs and the application smoke test passed.\n", ran);
+    }
 }
 
 icons :: (root: str, output: str) {
@@ -170,7 +211,7 @@ icons :: (root: str, output: str) {
         "--output-dir",
         path_join(root, output)
     ];
-    execute(root, path_join(root, "build/wst-icon-builder.exe"), arguments[..]);
+    execute(root, executable_path(root, "wst-icon-builder"), arguments[..]);
 }
 
 task :: () {
@@ -222,9 +263,16 @@ task :: () {
         usage();
         exit(1);
     }
-    #if EXEC.os != .Windows || EXEC.cpu != .X86_64 || OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc {
-        print("wst build tasks require native Windows x64 MSVC Glosso\n");
-        exit(1);
+    #if EXEC.os == .Linux && OUT.os == .Linux && EXEC.cpu == OUT.cpu && OUT.abi == .Gnu {
+        if action == "release" {
+            print("wst release packages the Windows build; run it with Windows x64 MSVC Glosso\n");
+            exit(1);
+        }
+    } else {
+        #if EXEC.os != .Windows || EXEC.cpu != .X86_64 || OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc {
+            print("wst build tasks require native Windows x64 MSVC or Linux GNU Glosso\n");
+            exit(1);
+        }
     }
     root: str;
     previous: str;
@@ -265,7 +313,7 @@ task :: () {
         if !Release.package(root, version) exit(1);
     } else if action == "run" {
         build(root);
-        execute(root, path_join(root, "build/wst.exe"), args[begin..]);
+        execute(root, executable_path(root, "wst"), args[begin..]);
     }
 }
 

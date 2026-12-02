@@ -1,7 +1,11 @@
 //! A private cmap lets std/Gui rasterize shaped OpenType glyph IDs through its
 //! ordinary font cache. The installed font and its Unicode cmap stay unchanged.
 G :: #import "Gui";
-F :: #import "windows_fonts.glo";
+#if OUT.os == .Windows {
+    F :: #import "windows_fonts.glo";
+} else {
+    F :: #import "linux_fonts.glo";
+}
 #import "Memory";
 #import "Context";
 

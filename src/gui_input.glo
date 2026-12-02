@@ -2,8 +2,13 @@
 G :: #import "Gui";
 T :: #import "platform_types.glo";
 N :: #import "native.glo";
-kernel32 :: #library,system "kernel32";
-GetLastError :: () -> u32 #foreign kernel32;
+#if OUT.os == .Windows {
+    kernel32 :: #library,system "kernel32";
+    GetLastError :: () -> u32 #foreign kernel32;
+} else {
+    libc :: #library "c";
+    GetLastError :: () -> s32 #foreign libc "getpid";
+}
 #export "platform_types.glo" {
     Event, Key_Binding, Divider_Hit
 };
@@ -231,7 +236,12 @@ feed_event :: (event: G.Input_Event) {
         }
         // AltGr is text, while ordinary Ctrl/Alt combinations need terminal
         // control bytes because Gui intentionally leaves them out of Text.
+        // Windows reports AltGr as Ctrl+Alt; X11 and Wayland layouts report
+        // it as the right Alt key without Ctrl.
         altgr := live.right_alt && (mods & 6) == 6;
+        #if OUT.os != .Windows {
+            altgr = live.right_alt && (mods & 6) == 4;
+        }
         if (mods & 6) != 0 && !altgr {
             codepoints: [8]u32;
             count := N.key_text(
@@ -419,6 +429,14 @@ legacy_modifiers :: (mods: G.Modifiers) -> s32 {
 }
 
 legacy_key :: (event: G.Input_Event) -> s32 {
+    #if OUT.os != .Windows {
+        // Linux scancodes differ from Windows'; the native layer knows the keypad.
+        keypad := N.numpad_key(event.scancode);
+        if keypad != 0 && (keypad == 107 || keypad == 109 || keypad == 106 || keypad == 111 ||
+           event.key == .Unknown || event.key == .Period)
+            return keypad;
+        return cast(s32) event.key;
+    }
     scan := event.scancode;
     if scan == 16#4e  return 107;
     if scan == 16#4a  return 109;
