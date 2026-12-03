@@ -29,14 +29,25 @@ character :: (value: u32) {
 point :: (kind: G.Event_Kind, action: G.Input_Action, x: f32, y: f32) {
     I.feed_event(.{ .kind = kind, .action = action, .button = .Left, .x = x, .y = y });
 }
+// Raw pointer reports precede the events derived from them; these helpers
+// read the derived vocabulary, and pointer_report reads the raw one.
 next :: () -> T.Event {
     value: T.Event;
-    check(I.next_event(&value) != 0, "expected a converted terminal event");
+    while true {
+        check(I.next_event(&value) != 0, "expected a converted terminal event");
+        if value.kind != T.Pointer_Report return value;
+    }
     return value;
 }
 empty :: () {
     value: T.Event;
-    check(I.next_event(&value) == 0, "input batch has no extra characters or actions");
+    while I.next_event(&value) != 0
+        check(value.kind == T.Pointer_Report, "input batch has no extra characters or actions");
+}
+pointer_report :: (x: s32, y: s32, c: s32) {
+    value: T.Event;
+    check(I.next_event(&value) != 0 && value.kind == T.Pointer_Report && value.a == x && value.b == y && value.c == c,
+        "raw pointer report");
 }
 translated :: (value: s32, scan: s32, mods: s32) -> u32 {
     chars: [8]u32;
@@ -188,6 +199,18 @@ main :: () {
     check(event.kind == 7 && event.a == 202 && event.b == 152, "successive drag moves coalesce");
     event = next();
     check(event.kind == 8 && event.a == 202 && event.b == 152, "release carries its final position");
+    empty();
+    point(.PointerButton, .Press, 10, 20);
+    point(.PointerMove, .None, 11, 20);
+    point(.PointerMove, .None, 12, 21);
+    point(.PointerButton, .Release, 12, 21);
+    pointer_report(10, 20, 0);
+    check(next().kind == 6, "the press follows its raw report");
+    pointer_report(12, 21, 3 | (2 << 4));
+    raw: T.Event;
+    check(I.next_event(&raw) != 0 && raw.kind == 7 && raw.a == 12, "raw and drag moves coalesce together");
+    pointer_report(12, 21, 1 << 4);
+    check(next().kind == 8, "the release follows its raw report");
     empty();
     point(.PointerButton, .Press, 102, 80);
     _ := next();

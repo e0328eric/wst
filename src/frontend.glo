@@ -84,6 +84,9 @@ open_window :: (
         if visible flags = G.Window_Flags.High_Dpi;
     }
     if discrete_gpu flags |= G.Window_Flags.High_Performance_Gpu;
+    // Per-pixel alpha lets window_opacity fade only the terminal background.
+    // Frames stay opaque while every pixel is drawn with full alpha.
+    flags |= G.Window_Flags.Transparent;
     // Gui installs the embedded application icon and refreshes it for monitor DPI.
     live.window = G.create_window(900, 650, "wst | Glosso terminal", flags);
     if !G.window_valid(live.window) return N.set_error(G.last_error().c_string());
@@ -299,7 +302,7 @@ frame_begin :: (background: u32) {
     if !R.frame_active() && !I.ensure_render_input() return;
     _ := N.configure_chrome(background);
     R.set_focus(N.window_focus() != 0);
-    if !R.frame_begin(background) _ := N.set_error(R.error_message().c_string());
+    if !R.frame_begin(background, N.background_opacity()) _ := N.set_error(R.error_message().c_string());
 }
 frame_end :: () {
     if R.frame_active() {

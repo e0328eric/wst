@@ -1,4 +1,4 @@
-//! App-local compatibility for std/Gui's Direct3D swapchain and HWND opacity.
+//! App-local compatibility for std/Gui's Direct3D swapchain and DWM window alpha.
 #import "Compiler";
 #import "Format";
 #import "File_System/Path";

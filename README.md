@@ -22,8 +22,8 @@ wst falls back to the Windows system ConPTY if it cannot load the bundled pair.
 Application logic is Glosso, including ConPTY workers, Windows API bindings,
 installed-font discovery, and Clay layout construction. Windows services are
 called directly through Glosso's foreign-function interface. A small native
-presentation adapter keeps the standard `Gui` renderer compatible with Windows
-window opacity. Clay, Lua, and `Gui` retain their own native dependencies.
+presentation adapter keeps the standard `Gui` renderer on a DWM redirection
+surface so the background opacity reaches the desktop. Clay, Lua, and `Gui` retain their own native dependencies.
 
 Build and launch with the installed Glosso compiler:
 
@@ -38,7 +38,7 @@ wst also builds with a Linux GNU Glosso compiler. On Linux it runs shells on a
 POSIX pseudo-terminal, draws through `Gui`'s GLFW/OpenGL backend on Wayland or
 X11 (set `GLOSSO_GUI_PLATFORM=x11` or `wayland` to choose), and finds fonts
 through fontconfig's `fc-match`. It requires GLFW 3.4, OpenGL, `/bin/sh`,
-fontconfig, and Git for the build-time SDK patches.
+and fontconfig.
 
 ```sh
 glosso compile first.glo --cache-dir=build/cache
@@ -61,9 +61,10 @@ is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
   variable CFF2 and color-bitmap fonts are skipped.
 - The compositor draws the window frame, so move the window with it. A double
   click on wst's header still toggles maximize. Wayland has no window menu.
-  Wayland has no window opacity protocol either, so the build patches `Gui`
-  (`vendor/glosso/gui-wayland-opacity.patch`) to request a transparent surface
-  and present `window_opacity` as premultiplied alpha.
+  wst creates its window with `Gui`'s `Window_Flags.Transparent`, so
+  `window_opacity` reaches the compositor as per-pixel alpha on Wayland and on
+  X11 with a compositing manager. Without an ARGB visual, X11 falls back to
+  dimming the whole window.
 - Input methods (fcitx5, ibus) work on Wayland through `zwp_text_input_v3`,
   which GLFW lacks, so `src/linux_ime.c` binds it on GLFW's surface. Composed
   text is drawn underlined at the cursor. Under X11 GLFW uses XIM, so set
@@ -81,33 +82,14 @@ is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
 then suppresses its own executable output. The default task builds an optimized
 GUI executable. All build automation is Glosso; no PowerShell scripts are needed.
 
-The build uses Git to patch a temporary copy of older Glosso SDKs when needed.
-The memory patch makes `Gui` upload text geometry in batches and allocate
-Direct3D scene resources on first use. The glyph patch makes each cached `Gui`
-glyph keep only the coverage runs it draws, instead of reserving one for every
-bitmap pixel. The GPU patch adds adapter selection
-to the Windows `Gui` renderer. When the selected SDK lacks emoji presentation
-properties, the build applies the `std/Unicode` portion of `unicode-emoji.patch`.
+wst needs a Glosso SDK whose `Gui` supports several windows in one process
+(`select_window`) and per-pixel window transparency (`Window_Flags.Transparent`,
+`window_transparent`). The build checks for them and names the one that is
+missing. To build against a Glosso checkout instead of the installed SDK:
 
-To update a sibling Glosso checkout that lacks the emoji APIs, apply the
-full patch from wst. It includes the pinned data, generator changes, and tests.
-
-```powershell
-git -C ../glosso apply (Resolve-Path vendor/glosso/unicode-emoji.patch).Path
-glosso compile first.glo --std=../glosso/std --cache-dir=build/cache -- test
+```sh
+glosso compile first.glo --std=../glosso/std --cache-dir=build/cache -- build
 ```
-
-To use GPU selection in other Glosso applications, run the following from
-the wst project directory. Older SDKs that still allocate 3D scene resources
-at startup need `vendor/glosso/gui-memory.patch` applied first.
-
-```powershell
-git -C ../glosso apply (Resolve-Path vendor/glosso/gui-gpu.patch).Path
-$env:GLOSSO_STD = (Resolve-Path ../glosso/std).Path
-```
-
-The build stages Glosso's GUI runtime with multi-window support. Use `first.glo`
-to build the executable with the required SDK changes.
 
 `glosso compile first.glo --cache-dir=build/cache -- build --console` builds
 the same output path with a diagnostic console.
@@ -200,7 +182,7 @@ By default, wst prefers the minimum-power GPU, usually the integrated GPU on
 a hybrid laptop. Pass `--discrete-gpu` to prefer the high-performance GPU for
 that launch. If the preferred adapter is unavailable, the renderer tries other
 available hardware and can fall back to software rendering. Other Glosso
-applications using the patched Windows `Gui` can request the same preference
+applications using the Windows `Gui` can request the same preference
 by passing `Gui.Window_Flags.High_Performance_Gpu` to `Gui.create_window`.
 The smoke test prints the adapter that created the Direct3D device.
 
@@ -435,8 +417,9 @@ right Powerline separators fill the cell height with any terminal font.
 
 `window_opacity` controls transparency and hot reloads on save. Its range is
 `0.1` to `1.0`; the default `1.0` is fully opaque, and `0.9` gives 90% opacity.
-It applies to the entire window, including text, cursor, and header. Mouse and
-keyboard input keep working normally at every supported opacity.
+It applies only to the terminal's default background: text, cursor, selection,
+the header and cells with an explicit background color stay fully opaque.
+Mouse and keyboard input keep working normally at every supported opacity.
 Default text and background colors update in existing text and scrollback.
 ANSI colors and indexed colors 0–15 also follow the configured palette in
 existing text and scrollback. Explicit RGB colors and xterm indexed colors
@@ -445,7 +428,7 @@ existing text and scrollback. Explicit RGB colors and xterm indexed colors
 | Setting | Reload behavior |
 | --- | --- |
 | `keybindings`, fonts, `font_ligatures`, colors | Update the current window and every pane, including default and ANSI palette colors in existing text |
-| `window_opacity` | Update the whole window immediately, including text and header; `1.0` restores full opacity |
+| `window_opacity` | Update the background immediately; text and header stay opaque; `1.0` restores full opacity |
 | `columns`, `rows` | Resize the corresponding window axis to the requested grid size, subject to the window minimum |
 | `padding` | Update spacing within the current window size and recalculate the grid |
 | `scrollback` | Apply the new limit to every pane immediately, retaining the newest lines; zero clears history |

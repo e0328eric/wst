@@ -83,8 +83,6 @@ glfwSetWindowSizeLimits :: (
     max_height: s32
 ) #foreign scene "glfwSetWindowSizeLimits";
 glfwSetWindowOpacity :: (window: usize, opacity: f32) #foreign scene "glfwSetWindowOpacity";
-// From vendor/glosso/gui-wayland-opacity.patch: premultiplied alpha for Wayland surfaces.
-gui_set_surface_opacity :: (opacity: f32) -> bool #foreign scene "gui_set_surface_opacity";
 glfwCreateStandardCursor :: (shape: s32) -> usize #foreign scene "glfwCreateStandardCursor";
 glfwDestroyCursor :: (cursor: usize) #foreign scene "glfwDestroyCursor";
 glfwSetCursor :: (window: usize, cursor: usize) #foreign scene "glfwSetCursor";
@@ -101,6 +99,7 @@ GLFW_IBEAM_CURSOR :: 16#36002;
 GLFW_RESIZE_EW_CURSOR :: 16#36005;
 GLFW_RESIZE_NS_CURSOR :: 16#36006;
 GLFW_PLATFORM_WAYLAND :: 16#60003;
+GLFW_TRANSPARENT_FRAMEBUFFER :: 16#2000a;
 DOUBLE_CLICK_MS :: 500;
 
 #public Window_Context :: struct {
@@ -110,6 +109,9 @@ DOUBLE_CLICK_MS :: 500;
         cursors: [4]usize;
         cursor: s32 = -1;
         opacity_value: f32 = 1;
+        // Without an alpha framebuffer (X11 without a compositing manager),
+        // opacity falls back to dimming the whole window.
+        opacity_whole_window: bool;
         drag_tick: u64;
         drag_point: Point;
     }
@@ -186,11 +188,17 @@ gui_unbind :: () {
     state.* = .{};
 }
 
-/// Requested opacity of the current window. Wayland has no window opacity
-/// protocol, so Gui presents the frame with premultiplied alpha there.
+/// Requested opacity of the current window.
 window_opacity :: () -> f32 {
     state := window_context();
     if state.window == 0 || state.window != platform_window() return 1;
+    return state.opacity_value;
+}
+/// Alpha the renderer gives the terminal background. Text and chrome stay
+/// opaque; the compositor blends the premultiplied frame with the desktop.
+background_opacity :: () -> f32 {
+    state := window_context();
+    if state.window == 0 || state.window != platform_window() || state.opacity_whole_window return 1;
     return state.opacity_value;
 }
 set_window_opacity :: (value: f32) -> s32 {
@@ -200,8 +208,12 @@ set_window_opacity :: (value: f32) -> s32 {
     if window == 0 return failure("Setting window opacity", "no open window");
     state := window_context();
     if state.window == window && state.opacity_value == value return 1;
-    if !wayland() glfwSetWindowOpacity(window, value);
-    else if !gui_set_surface_opacity(value) return failure("Setting window opacity", "surface has no alpha channel");
+    // Gui creates wst's window `.Transparent`; the frame's alpha reaches the
+    // compositor only when it granted an alpha framebuffer.
+    whole_window := value < 1 && glfwGetWindowAttrib(window, GLFW_TRANSPARENT_FRAMEBUFFER) == 0;
+    if whole_window && wayland() return failure("Setting window opacity", "surface has no alpha channel");
+    if whole_window || state.opacity_whole_window glfwSetWindowOpacity(window, ifx whole_window value else 1);
+    state.opacity_whole_window = whole_window;
     state.opacity_value = value;
     return 1;
 }

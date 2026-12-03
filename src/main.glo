@@ -41,6 +41,15 @@ Divider_Drag :: struct {
     grab: s32;
     pending: bool;
 }
+// A gesture a mouse-tracking terminal claimed by pressing in its pane: every
+// event until its last button is released goes to that pane.
+Mouse_Capture :: struct {
+    pane: s32; // workspace pane id, 0 when none
+    handle: s32;
+    buttons: s32;
+    col: s32 = -1;
+    row: s32 = -1;
+}
 Tab_Drag :: struct {
     index: s32 = -1;
     start: N.Point;
@@ -64,6 +73,9 @@ App_Window :: struct {
     chrome: Chrome.State;
     divider_drag: Divider_Drag;
     tab_drag: Tab_Drag;
+    mouse: Mouse_Capture;
+    // The latest Pointer_Report went to the terminal; the kinds derived from it are skipped.
+    pointer_claimed: bool;
     notice_click: bool;
     dirty: bool = true;
     failed: bool;
@@ -1255,6 +1267,90 @@ drop_on_rail :: (source: *App_Window, target: *App_Window, index: s32, position:
     N.activate_window(target.hwnd);
 }
 
+// Sends a Pointer_Report to the mouse-tracking terminal that claims it, and
+// returns whether it did. Shift keeps the pointer for wst (selection, menus).
+report_pointer :: (app: *App_Window, event: P.Event) -> bool {
+    book := &app.book;
+    workspace := &app.workspace;
+    button := event.c & 15;
+    action := (event.c >> 4) & 15;
+    mods := (event.c >> 8) & 7;
+    capture := &app.mouse;
+    hit := capture.pane;
+    if hit > 0 {
+        if hit > 32 || !book.panes[hit - 1].used || book.panes[hit - 1].handle != capture.handle {
+            app.mouse = .{};
+            return false;
+        }
+    } else {
+        if app.tab_drag.index >= 0 || app.divider_drag.active || app.chrome.pressed != 0 ||
+           app.notice_click || app.chrome.menu_open || (mods & 1) != 0 ||
+           event.b < cast(s32) app.layout.header_height
+            return false;
+        hit = M.pane_at(workspace, &book.rects, event.a, event.b);
+        if hit == 0 return false;
+        if M.divider_at(workspace, U.body_rect(app.layout), 6 * P.dpi() / 96, event.a, event.b).node >= 0
+            return false;
+    }
+    p := &book.panes[hit - 1];
+    t := &p.terminal;
+    if capture.pane == 0 {
+        if p.exited || t.mouse_tracking == 0 return false;
+        bar := scrollbar_geometry(t, p.layout);
+        if event.a >= bar.x && event.a < bar.x + bar.width return false;
+    }
+    col := clamp((event.a - cast(s32) p.layout.viewport_x) / app.cw, 0, t.cols - 1);
+    row := clamp((event.b - cast(s32) p.layout.viewport_y) / app.ch, 0, t.rows - 1);
+    moved := col != capture.col || row != capture.row;
+    if action == 0 {
+        if button > 2 return capture.pane != 0;
+        if capture.pane == 0 {
+            if M.focus_pane(workspace, hit) P.invalidate_frame();
+            U.end_drag(book);
+            p.selection.active = false;
+            p.selection.dragging = false;
+            t.view_offset = 0;
+            app.dirty = true;
+            capture.pane = hit;
+            capture.handle = p.handle;
+        }
+        capture.buttons |= cast(s32) 1 << button;
+        capture.col = col;
+        capture.row = row;
+        if !p.exited && t.mouse_tracking != 0 {
+            _ := P.pty_select(p.handle);
+            send(T.mouse_report(t, button, col, row, mods, false));
+        }
+        return true;
+    }
+    if action == 1 {
+        if capture.pane == 0 || button > 2 || (capture.buttons & (cast(s32) 1 << button)) == 0
+            return capture.pane != 0;
+        capture.buttons &= ~(cast(s32) 1 << button);
+        if !p.exited && t.mouse_tracking != 0 && t.mouse_tracking != 9 {
+            _ := P.pty_select(p.handle);
+            send(T.mouse_report(t, button, col, row, mods, true));
+        }
+        if capture.buttons == 0 app.mouse = .{};
+        return true;
+    }
+    // Motion: with a button held under 1002/1003, and also without under 1003.
+    if !moved || p.exited return capture.pane != 0;
+    held: s32 = 3;
+    if capture.pane != 0 {
+        if      (capture.buttons & 1) != 0 held = 0;
+        else if (capture.buttons & 2) != 0 held = 1;
+        else if (capture.buttons & 4) != 0 held = 2;
+    }
+    capture.col = col;
+    capture.row = row;
+    if t.mouse_tracking == 1003 || (held != 3 && t.mouse_tracking == 1002) {
+        _ := P.pty_select(p.handle);
+        send(T.mouse_report(t, held + 32, col, row, mods, false));
+    }
+    return capture.pane != 0;
+}
+
 step_window :: (app: *App_Window) -> bool {
     cfg := &app.cfg;
     book := &app.book;
@@ -1265,6 +1361,13 @@ step_window :: (app: *App_Window) -> bool {
     event: P.Event;
     while P.next_event(&event) != 0 {
         if workspace.count == 0 return false;
+        if event.kind == P.Pointer_Report {
+            app.pointer_claimed = report_pointer(app, event);
+            continue;
+        }
+        if app.pointer_claimed && (event.kind == 6 || event.kind == 7 || event.kind == 8 || event.kind == 10)
+            continue;
+        if event.kind == 11 app.mouse = .{};
         if app.tab_drag.index >= 0 {
             if event.kind == 7 || event.kind == 8 {
                 app.chrome.x = event.a;
@@ -1467,7 +1570,29 @@ step_window :: (app: *App_Window) -> bool {
                 app.dirty = true;
                 continue;
             }
+            zooming := (event.b & 2) != 0 && (event.b & 4) == 0;
+            // Applications that track the mouse get the wheel as button 64/65;
+            // Shift keeps it for wst's own scrollback.
+            if !zooming && !p.exited && t.mouse_tracking != 0 && (event.b & 1) == 0 {
+                notches := V.wheel_notches(&p.wheel, event.a);
+                col := clamp((app.chrome.x - cast(s32) p.layout.viewport_x) / app.cw, 0, t.cols - 1);
+                row := clamp((app.chrome.y - cast(s32) p.layout.viewport_y) / app.ch, 0, t.rows - 1);
+                count := clamp(notches, 0, 64);
+                if notches < 0 count = clamp(-notches, 0, 64);
+                for 0..count send(T.wheel_report(t, notches > 0, col, row, event.b));
+                continue;
+            }
             wheel := V.wheel(&p.wheel, event.a, event.b, event.c, t.rows - 1);
+            // The alternate screen has no scrollback: full-screen applications
+            // that do not track the mouse (less, man) read the wheel as cursor keys.
+            if !zooming && !p.exited && t.alternate && t.alternate_scroll {
+                count := clamp(wheel.scroll_lines, 0, 256);
+                if wheel.scroll_lines < 0 count = clamp(-wheel.scroll_lines, 0, 256);
+                key: s32 = 40;
+                if wheel.scroll_lines > 0 key = 38;
+                for 0..count send(I.key_sequence(key, 0, t.application_cursor));
+                continue;
+            }
             if wheel.zoom_steps != 0 {
                 set_zoom(cfg, cfg.font_size + wheel.zoom_steps);
                 refresh_layout(book, workspace, cfg, &app.layout, &app.width, &app.height, &app.cw, &app.ch);

@@ -6,6 +6,8 @@ Scroll_State :: struct {
     // Fractions of a line and zoom notch are kept independently.
     wheel_remainder: s32;
     zoom_remainder: s32;
+    // Fractions of a notch reported to a mouse-tracking application.
+    report_remainder: s32;
 }
 
 Wheel_Result :: struct {
@@ -40,6 +42,13 @@ wheel :: (state: *Scroll_State, delta: s32, mods: s32, lines_per_notch: s32, pag
     result.scroll_lines = bounded(total / 120, -10000, 10000);
     state.wheel_remainder = cast(s32)(total % 120);
     return result;
+}
+
+// Whole wheel notches (120 units each) in delta; positive turns away from the user.
+wheel_notches :: (state: *Scroll_State, delta: s32) -> s32 {
+    total := cast(s64) state.report_remainder + cast(s64) delta;
+    state.report_remainder = cast(s32)(total % 120);
+    return bounded(total / 120, -10000, 10000);
 }
 
 }

@@ -81,8 +81,6 @@ GetDpiForWindow :: (window: Handle) -> u32 #foreign user32 "GetDpiForWindow";
 GetSystemMetricsForDpi :: (index: s32, dpi: u32) -> s32 #foreign user32 "GetSystemMetricsForDpi";
 GetWindowLongPtrW :: (window: Handle, index: s32) -> ssize #foreign user32 "GetWindowLongPtrW";
 SetWindowLongPtrW :: (window: Handle, index: s32, value: ssize) -> ssize #foreign user32 "SetWindowLongPtrW";
-SetLayeredWindowAttributes :: (window: Handle, key: u32, alpha: u8, flags: u32) -> s32 #foreign user32 "SetLayeredWindowAttributes";
-GetLayeredWindowAttributes :: (window: Handle, key: *u32, alpha: *u8, flags: *u32) -> s32 #foreign user32 "GetLayeredWindowAttributes";
 IsWindow :: (window: Handle) -> s32 #foreign user32 "IsWindow";
 IsWindowVisible :: (window: Handle) -> s32 #foreign user32 "IsWindowVisible";
 GetWindowPlacement :: (window: Handle, placement: *Window_Placement) -> s32 #foreign user32 "GetWindowPlacement";
@@ -150,10 +148,6 @@ Release_Queue :: struct {
         chrome_theme_valid: bool;
         opacity_window: Handle;
         opacity_value: f32 = 1;
-        opacity_owns_layered: bool;
-        opacity_original_key: u32;
-        opacity_original_alpha: u8;
-        opacity_original_flags: u32;
         drag_tick: u64;
         drag_point: Point;
     }
@@ -290,34 +284,9 @@ frame_messages :: (
     return result;
 }
 
-extended_style :: (window: Handle, value: ssize) -> bool {
-    SetLastError(0);
-    previous := SetWindowLongPtrW(window, -20, value);
-    return previous != 0 || GetLastError() == 0;
-}
 reset_opacity :: (state: *Window_Context) {
-    window := state.opacity_window;
-    if window != 0 && IsWindow(window) != 0 &&
-        GetWindowThreadProcessId(window, null) == GetCurrentThreadId() {
-        if state.opacity_owns_layered {
-            style := GetWindowLongPtrW(window, -20);
-            if (style & 16#80000) != 0
-                _ := extended_style(window, style & ~cast(ssize) 16#80000);
-        } else if state.opacity_original_flags != 0 {
-            _ := SetLayeredWindowAttributes(
-                window,
-                state.opacity_original_key,
-                state.opacity_original_alpha,
-                state.opacity_original_flags
-            );
-        }
-    }
     state.opacity_window = 0;
     state.opacity_value = 1;
-    state.opacity_owns_layered = false;
-    state.opacity_original_key = 0;
-    state.opacity_original_alpha = 0;
-    state.opacity_original_flags = 0;
 }
 
 #public {
@@ -373,71 +342,27 @@ gui_unbind :: () {
     state.* = .{};
 }
 
-/// Requested opacity of the current window; native alpha is rounded to 8 bits.
+/// Requested background opacity of the current window.
 window_opacity :: () -> f32 {
     state := window_context();
     if state.opacity_window != platform_window() return 1;
     return state.opacity_value;
 }
 
-/// Whole-window alpha, including text and chrome. Preserve all unrelated style
-/// bits, and remove WS_EX_LAYERED only when this service originally added it.
+/// Alpha the renderer gives the terminal background. Text and chrome stay
+/// opaque; DWM blends the premultiplied frame with what lies behind it.
+background_opacity :: () -> f32 {
+    return window_opacity();
+}
+
+/// Background-only transparency. Gui creates wst's window `.Transparent`, so
+/// DWM already composes per-pixel alpha; only the background's alpha changes.
 set_window_opacity :: (value: f32) -> s32 {
     if !is_finite(value) || value < 0.1 || value > 1 return win_error(87, "Setting window opacity");
     window := platform_window();
     if window == 0 || IsWindow(window) == 0 return win_error(1400, "Setting window opacity");
     state := window_context();
-    if state.opacity_window != 0 && state.opacity_window != window reset_opacity(state);
-    if state.opacity_window == window && state.opacity_value == value return 1;
-    if state.opacity_window == 0 && value == 1 return 1;
-
-    SetLastError(0);
-    style := GetWindowLongPtrW(window, -20);
-    if style == 0 && GetLastError() != 0 return P.windows_error("Reading window opacity style");
-    layered := (style & 16#80000) != 0;
-    old_key: u32;
-    old_alpha: u8;
-    old_flags: u32;
-    if layered && GetLayeredWindowAttributes(window, &old_key, &old_alpha, &old_flags) == 0
-        return P.windows_error("Reading window opacity");
-
-    owns := state.opacity_owns_layered;
-    if state.opacity_window == 0 owns = !layered;
-    // A fully opaque window returns to the ordinary presentation path. Keep
-    // a pre-existing layering style, whose original attributes are restored
-    // when this service unbinds from the window.
-    if value == 1 && owns {
-        if layered && !extended_style(window, style & ~cast(ssize) 16#80000)
-            return P.windows_error("Restoring opaque window style");
-    } else {
-        if !layered && !extended_style(window, style | 16#80000)
-            return P.windows_error("Enabling window opacity");
-        alpha := cast(u8)(value * 255 + 0.5);
-        key: u32;
-        flags: u32 = 2; // LWA_ALPHA, without click-through or a color key.
-        if state.opacity_window == window && !owns {
-            key = state.opacity_original_key;
-            flags |= state.opacity_original_flags;
-        } else if layered && state.opacity_window == 0 {
-            key = old_key;
-            flags |= old_flags;
-        }
-        if SetLayeredWindowAttributes(window, key, alpha, flags) == 0 {
-            code := GetLastError();
-            if !layered _ := extended_style(window, style);
-            else        _ := SetLayeredWindowAttributes(window, old_key, old_alpha, old_flags);
-            return win_error(code, "Setting window opacity");
-        }
-    }
-    if state.opacity_window == 0 {
-        state.opacity_window = window;
-        state.opacity_owns_layered = owns;
-        if layered {
-            state.opacity_original_key = old_key;
-            state.opacity_original_alpha = old_alpha;
-            state.opacity_original_flags = old_flags;
-        }
-    }
+    state.opacity_window = window;
     state.opacity_value = value;
     return 1;
 }

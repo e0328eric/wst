@@ -529,6 +529,24 @@ main :: () {
     check(!t.alternate, "alternate screen restoration");
     feed(&t, "\x1b[?1h\x1b[?25l\x1b[?2004h");
     check(t.application_cursor && !t.cursor_visible && t.bracketed_paste, "DEC modes");
+    check(t.mouse_tracking == 0 && t.alternate_scroll, "mouse reporting starts off, alternate scroll on");
+    feed(&t, "\x1b[?1000h");
+    check(t.mouse_tracking == 1000 && wheel_report(&t, true, 2, 1, 0) == "\x1b[M`#\"", "legacy wheel report");
+    feed(&t, "\x1b[?1002h\x1b[?1006h");
+    check(t.mouse_tracking == 1002 && wheel_report(&t, false, 9, 4, 2) == "\x1b[<81;10;5M", "SGR wheel report with Ctrl");
+    check(mouse_report(&t, 0, 0, 0, 1, false) == "\x1b[<4;1;1M" && mouse_report(&t, 2, 3, 2, 0, true) == "\x1b[<2;4;3m",
+        "SGR press with Shift and release keep the button");
+    check(mouse_report(&t, 32, 1, 1, 0, false) == "\x1b[<32;2;2M", "SGR drag motion");
+    feed(&t, "\x1b[?1006l");
+    check(mouse_report(&t, 1, 0, 0, 0, true) == "\x1b[M#!!", "legacy release reports button 3");
+    feed(&t, "\x1b[?9h");
+    check(t.mouse_tracking == 9 && mouse_report(&t, 0, 0, 0, 2, false) == "\x1b[M !!", "X10 press carries no modifiers");
+    feed(&t, "\x1b[?9l\x1b[?1002h\x1b[?1006h");
+    feed(&t, "\x1b[?1000l");
+    check(t.mouse_tracking == 1002, "resetting another tracking mode keeps the active one");
+    feed(&t, "\x1b[?1002l\x1b[?1006l\x1b[?1007l");
+    check(t.mouse_tracking == 0 && !t.mouse_sgr && !t.alternate_scroll, "mouse modes reset");
+    feed(&t, "\x1b[?1007h");
     feed(&t, "\x1b]2;streamed title\x1b");
     feed(&t, "\\");
     check(cast(str) t.title.view() == "streamed title", "OSC ST title");

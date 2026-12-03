@@ -11,10 +11,9 @@ System :: #import "File_System/System";
 #import "Strings/Utf8";
 #import "Format";
 #import "Io";
+#import "File_System/File";
+#import "Glosso/Paths";
 Release :: #import "tools/release.glo";
-Gui_Std :: #import "tools/gui_std.glo";
-
-build_std: str;
 
 usage :: () {
     print(
@@ -32,6 +31,27 @@ usage :: () {
             \\All artifacts and compiler caches are written under build/.
             \\
     );
+}
+
+/// wst relies on Gui features that older Glosso SDKs lack. Report the missing
+/// one instead of letting the compile fail on an unknown declaration.
+require_gui_sdk :: () {
+    features := .[
+        .["Gui/Window.glo", "select_window ::", "several windows in one process"],
+        .["Gui/Input_Types.glo", "Transparent ::", "Window_Flags.Transparent"],
+        .["Gui/Window.glo", "window_transparent ::", "window_transparent"]
+    ];
+    for feature: features {
+        if read_file(path_join(GLOSSO_STANDARD_DIRECTORY, feature[0])) == {
+        case .Ok(source);
+            defer source.free();
+            if source.contains(feature[1]) continue;
+        case .Err;
+        }
+        print("wst build: the Glosso SDK at {} lacks {} ({}); update Glosso.\n",
+            GLOSSO_STANDARD_DIRECTORY, feature[2], feature[0]);
+        exit(1);
+    }
 }
 
 directory :: (path: str) {
@@ -84,7 +104,8 @@ compile :: (root: str, source: str, name: str, gui: bool) {
     options.output_directory = path_join(root, "build");
     options.output_name = name;
     options.optimization_level = .Ozz;
-    if build_std.count > 0 options.add_compiler_arg(tprint("--std={}", build_std));
+    // The same SDK whose Gui features require_gui_sdk checked.
+    options.add_compiler_arg(tprint("--std={}", GLOSSO_STANDARD_DIRECTORY));
     options.add_compiler_arg(tprint("--cache-dir={}", path_join(root, "build/cache")));
     #if OUT.os == .Windows {
         if gui options.add_linker_arg("/subsystem:windows");
@@ -299,11 +320,9 @@ task :: () {
     defer {
         _ := System.set_current_directory(previous);
     }
-    stage: Gui_Std.Temporary_Directory;
-    defer stage.free();
     if action != "icon" {
         directory(path_join(root, "build"));
-        build_std = Gui_Std.prepare(root, &stage);
+        require_gui_sdk();
     }
     if action == "build" build(root, console);
     else if action == "test" tests(root);

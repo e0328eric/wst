@@ -8,6 +8,10 @@ main :: () {
     #assert V.font_size(16, 1, 2) == 8 && V.font_size(16, 100, 2) == 72, "reset bounds";
     #assert V.font_size(2147483647, 16, 2147483647) == 72, "large inputs do not overflow";
 
+    notches: V.Scroll_State;
+    #assert V.wheel_notches(&notches, 240) == 2 && V.wheel_notches(&notches, 60) == 0;
+    #assert V.wheel_notches(&notches, 60) == 1 && V.wheel_notches(&notches, -120) == -1;
+
     state: V.Scroll_State;
     r := V.wheel(&state, 120, 0, 3, 24);
     #assert r.scroll_lines == 3 && r.zoom_steps == 0 && state.wheel_remainder == 0;

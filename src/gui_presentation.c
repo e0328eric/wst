@@ -1,5 +1,5 @@
-/* Keep std/Gui's Direct3D renderer on a DWM-redirection surface: HWND opacity
-   is ignored by flip-model swapchains. This app-local import adapter changes
+/* Keep std/Gui's Direct3D renderer on a DWM-redirection surface: DWM's
+   per-pixel window alpha is ignored by flip-model swapchains. This app-local import adapter changes
    only presentation setup; std/Gui still owns drawing and the swapchain.
    Remove it when Gui exposes an opacity-compatible presentation option. */
 #define COBJMACROS

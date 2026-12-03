@@ -53,6 +53,11 @@ Terminal :: struct {
     cursor_visible: bool = true;
     application_cursor: bool;
     bracketed_paste: bool;
+    // DECSET 9/1000/1002/1003 mouse reporting (0: off) and its SGR (1006) encoding.
+    mouse_tracking: s32;
+    mouse_sgr: bool;
+    // DECSET 1007: the wheel sends cursor keys on the alternate screen.
+    alternate_scroll: bool = true;
     alternate: bool;
     title: [..]u8;
     replies: [..]u8;
@@ -363,6 +368,35 @@ scroll_view :: (t: *Terminal, delta: s32) {
         return;
     }
     t.view_offset = term_clamp(t.view_offset + delta, 0, t.history_count);
+}
+
+// Mouse report for a tracking application at the 0-based cell (col, row).
+// button: 0 left, 1 right, 2 middle, 3 none, 64/65 wheel up/down; motion adds
+// 32. mods follow input.glo (Shift=1, Ctrl=2, Alt=4); X10 mode (9) reports
+// none. The legacy encoding cannot tell buttons apart on release, and cannot
+// carry coordinates past 223, where it stops.
+mouse_report :: (t: *const Terminal, button: s32, col: s32, row: s32, mods: s32, release: bool) -> str {
+    code := button;
+    if release && !t.mouse_sgr code = 3 | (button & ~3);
+    if t.mouse_tracking != 9 {
+        if (mods & 1) != 0 code += 4;
+        if (mods & 4) != 0 code += 8;
+        if (mods & 2) != 0 code += 16;
+    }
+    if t.mouse_sgr {
+        final := "M";
+        if release final = "m";
+        return tprint("\x1b[<{};{};{}{}", code, col + 1, row + 1, final);
+    }
+    x := term_clamp(col + 1, 1, 223);
+    y := term_clamp(row + 1, 1, 223);
+    bytes: [6]u8 = .[16#1b, #char "[", #char "M", cast(u8)(32 + code), cast(u8)(32 + x), cast(u8)(32 + y)];
+    return tprint("{}", cast(str) bytes[..]);
+}
+wheel_report :: (t: *const Terminal, up: bool, col: s32, row: s32, mods: s32) -> str {
+    button: s32 = 65;
+    if up button = 64;
+    return mouse_report(t, button, col, row, mods, false);
 }
 
 feed :: (t: *Terminal, text: str) {
@@ -814,6 +848,11 @@ term_mode :: (t: *Terminal, enable: bool) {
                 t.pending_wrap = false;
             } else if a == 25 t.cursor_visible = enable;
             else if a == 2004 t.bracketed_paste = enable;
+            else if a == 9 || a == 1000 || a == 1002 || a == 1003 {
+                if enable                    t.mouse_tracking = a;
+                else if t.mouse_tracking == a t.mouse_tracking = 0;
+            } else if a == 1006 t.mouse_sgr = enable;
+            else if a == 1007 t.alternate_scroll = enable;
             else if a == 47 || a == 1047 || a == 1049 term_alt(t, enable);
             else if a == 1048 {
                 if enable term_save(t);
@@ -980,6 +1019,9 @@ term_reset :: (t: *Terminal) {
     t.insert_mode = false;
     t.application_cursor = false;
     t.bracketed_paste = false;
+    t.mouse_tracking = 0;
+    t.mouse_sgr = false;
+    t.alternate_scroll = true;
     term_move(t, 0, 0);
     term_clear(t, 0, t.rows * t.cols - 1);
     term_save(t);

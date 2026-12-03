@@ -3,6 +3,10 @@ Colors :: #import "colors.glo";
 #public {
 
 Gui_Failure :: 12;
+// Raw pointer event ahead of the kinds derived from it: a, b are physical
+// pixels; c = button (0 left, 1 right, 2 middle, 3 none) | action << 4
+// (0 press, 1 release, 2 move) | modifiers << 8.
+Pointer_Report :: 13;
 
 Event :: struct #c_call {
     kind: s32;

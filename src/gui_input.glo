@@ -283,6 +283,15 @@ feed_event :: (event: G.Input_Event) {
         live.pointer_x = physical(event.x * scale);
         live.pointer_y = physical(event.y * scale);
         live.pointer_known = true;
+        // Pointer_Report carries every raw pointer event ahead of the kinds derived from
+        // it, so a mouse-tracking terminal can claim the whole gesture.
+        mods := legacy_modifiers(event.modifiers);
+        if event.kind == .PointerMove push(T.Pointer_Report, live.pointer_x, live.pointer_y, 3 | (2 << 4) | (mods << 8));
+        else if event.kind == .PointerButton && event.action != .Repeat {
+            action: s32 = 1;
+            if event.action == .Press action = 0;
+            push(T.Pointer_Report, live.pointer_x, live.pointer_y, cast(s32) event.button | (action << 4) | (mods << 8));
+        }
         if event.kind == .PointerMove {
             refresh_cursor();
             if live.left_down push(7, live.pointer_x, live.pointer_y, 0);
@@ -361,6 +370,21 @@ push :: (kind: s32, a: s32, b: s32, c: s32) {
     if kind == 7 && live.events.count > live.event_head && live.events[live.events.count - 1].kind == 7 {
         live.events[live.events.count - 1] = value;
         return;
+    }
+    // Pointer moves coalesce: the latest raw move replaces an unread one, along
+    // with the drag move derived from it.
+    if kind == T.Pointer_Report && (c >> 4 & 15) == 2 {
+        last := live.events.count - 1;
+        if last >= live.event_head && live.events[last].kind == 7 &&
+           last - 1 >= live.event_head && live.events[last - 1].kind == T.Pointer_Report && (live.events[last - 1].c >> 4 & 15) == 2 {
+            live.events.pop();
+            live.events[last - 1] = value;
+            return;
+        }
+        if last >= live.event_head && live.events[last].kind == T.Pointer_Report && (live.events[last].c >> 4 & 15) == 2 {
+            live.events[last] = value;
+            return;
+        }
     }
     live.events.push(value);
 }

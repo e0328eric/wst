@@ -72,6 +72,7 @@ runtime_only :: () #inline,always {
     offset_x: f32;
     offset_y: f32;
     image_index: ssize;
+    alpha: f32 = 1;
 }
 
 // Snapshots replay immutable GPU textures. The parser can release or replace
@@ -117,6 +118,10 @@ Window_State :: struct {
     selected_fg: u32 = 16#ffffff;
     selected_bg: u32 = 16#3b506e;
     cursor_ink: u32 = 16#11151c;
+    // The frame's background fill. Below 1 alpha only it is translucent: text,
+    // cursor, selection and explicit colors stay opaque over it.
+    backdrop: u32;
+    backdrop_alpha: f32 = 1;
     current_context: s32;
     replaying: bool;
     error_storage: [1024]u8;
@@ -383,7 +388,7 @@ forget_context :: (id: s32) {
     if id == live.current_context || has_images invalidate_frame();
 }
 
-frame_begin :: (color: u32) -> bool {
+frame_begin :: (color: u32, alpha: f32 = 1) -> bool {
     live := state();
     if !live.active {
         if !G.begin_render_frame(live.window) {
@@ -395,7 +400,18 @@ frame_begin :: (color: u32) -> bool {
     clear_commands();
     for i: 0..live.image_textures.count live.image_textures[i].in_frame = false;
     dimensions := G.render_dimensions(live.window);
-    rect(0, 0, cast(s32) dimensions.x, cast(s32) dimensions.y, color);
+    live.backdrop = color;
+    live.backdrop_alpha = 1;
+    if is_finite(alpha) && alpha >= 0 && alpha < 1 live.backdrop_alpha = alpha;
+    emit(
+        .{
+            .kind = .Rectangle,
+            .width = cast(s32) dimensions.x,
+            .height = cast(s32) dimensions.y,
+            .color = color,
+            .alpha = live.backdrop_alpha
+        }
+    );
     return true;
 }
 
@@ -425,7 +441,7 @@ close :: () {
 }
 
 rect :: (x: s32, y: s32, width: s32, height: s32, color: u32) {
-    if !state().active || width <= 0 || height <= 0 return;
+    if !state().active || width <= 0 || height <= 0 || over_backdrop(color) return;
     emit(.{ .kind = .Rectangle, .x = x, .y = y, .width = width, .height = height, .color = color });
 }
 
@@ -795,13 +811,19 @@ clear_commands :: () {
     live.commands.clear();
     live.image_commands.clear();
 }
-color :: (rgb: u32) -> GN.Native_Color {
+color :: (rgb: u32, alpha: f32 = 1) -> GN.Native_Color {
     return .{
         cast(f32)((rgb >> 16) & 255) / 255.0,
         cast(f32)((rgb >> 8) & 255) / 255.0,
         cast(f32)(rgb & 255) / 255.0,
-        1
+        alpha
     };
+}
+/// A fill in the translucent backdrop's own color adds nothing but alpha:
+/// painting it again would make that area more opaque than its surroundings.
+over_backdrop :: (rgb: u32) -> bool {
+    live := state();
+    return live.backdrop_alpha < 1 && rgb == live.backdrop;
 }
 logical_rect :: (bounds: GN.Native_Rect) -> GN.Native_Rect {
     scale := state().current.scale;
@@ -828,7 +850,7 @@ draw :: (command: Command) {
                 cast(f32) command.width / scale,
                 cast(f32) command.height / scale
             },
-            color(command.color)
+            color(command.color, command.alpha)
         );
     } else if command.kind == .Glyph || command.kind == .Color_Emoji {
         top := command.y;
@@ -1099,7 +1121,10 @@ draw_cell :: (
         bounds = intersect(bounds, clip);
         if bounds.width <= 0 || bounds.height <= 0 return;
     }
-    if paint_background
+    // Default-background cells show the frame's translucent backdrop.
+    if paint_background && !(
+        !is_selected && (flags & 4) == 0 && (flags & Terminal.CELL_DEFAULT_BG) != 0 && over_backdrop(bg)
+    )
         emit(
             .{
                 .kind = .Rectangle,
