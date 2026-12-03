@@ -39,7 +39,8 @@ require_gui_sdk :: () {
     features := .[
         .["Gui/Window.glo", "select_window ::", "several windows in one process"],
         .["Gui/Input_Types.glo", "Transparent ::", "Window_Flags.Transparent"],
-        .["Gui/Window.glo", "window_transparent ::", "window_transparent"]
+        .["Gui/Window.glo", "window_transparent ::", "window_transparent"],
+        .["Gui/Window.glo", "text_preedit ::", "input method composition (text_preedit, set_text_cursor)"]
     ];
     for feature: features {
         if read_file(path_join(GLOSSO_STANDARD_DIRECTORY, feature[0])) == {

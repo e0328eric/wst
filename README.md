@@ -65,10 +65,11 @@ is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
   `window_opacity` reaches the compositor as per-pixel alpha on Wayland and on
   X11 with a compositing manager. Without an ARGB visual, X11 falls back to
   dimming the whole window.
-- Input methods (fcitx5, ibus) work on Wayland through `zwp_text_input_v3`,
-  which GLFW lacks, so `src/linux_ime.c` binds it on GLFW's surface. Composed
-  text is drawn underlined at the cursor. Under X11 GLFW uses XIM, so set
-  `XMODIFIERS` (for example `@im=fcitx`).
+- Input methods (fcitx5, ibus) work through `Gui`: on Wayland it binds
+  `zwp_text_input_v3`, and wst draws the composed text underlined at the
+  cursor and places the candidate window there. Under X11 GLFW uses XIM, so
+  set `XMODIFIERS` (for example `@im=fcitx`); the input method draws its own
+  composition there.
 - `Gui`'s Linux backend drives one window per process. Tabs reorder within the
   header, but dragging a tab out of the window keeps it in place.
 - Linux has no OpenType shaper in the toolchain, so programming ligatures and
@@ -83,8 +84,9 @@ then suppresses its own executable output. The default task builds an optimized
 GUI executable. All build automation is Glosso; no PowerShell scripts are needed.
 
 wst needs a Glosso SDK whose `Gui` supports several windows in one process
-(`select_window`) and per-pixel window transparency (`Window_Flags.Transparent`,
-`window_transparent`). The build checks for them and names the one that is
+(`select_window`), per-pixel window transparency (`Window_Flags.Transparent`,
+`window_transparent`) and input method composition (`text_preedit`,
+`set_text_cursor`). The build checks for them and names the one that is
 missing. To build against a Glosso checkout instead of the installed SDK:
 
 ```sh

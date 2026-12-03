@@ -227,7 +227,7 @@ begin_session :: (t: *Terminal) {
     last: s32 = -1;
     for row: 0..t.rows {
         for x: 0..t.cols {
-            cp := t.cells[row * cast(ssize) t.cols + x].codepoint;
+            cp := t.cells[cast(ssize) row * cast(ssize) t.cols + cast(ssize) x].codepoint;
             if cp != 0 && cp != 32 last = cast(s32) row;
         }
     }

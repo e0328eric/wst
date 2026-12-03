@@ -199,6 +199,38 @@ metrics :: (width: *s32, height: *s32, cw: *s32, ch: *s32) {
 title :: (text: cstr) {
     _ := G.set_window_title(state().window, text.to_string());
 }
+/// Tells the input method where the text cursor is, in physical client pixels
+/// like the grid, so its candidate window (and Windows' composition window)
+/// opens beside it.
+ime_set_cursor :: (x: s32, y: s32, width: s32, height: s32) {
+    live := state();
+    if !G.window_valid(live.window) return;
+    scale := R.font_scale();
+    if scale <= 0 scale = 1;
+    bounds: G.Rect = .{
+        cast(f32) x / scale,
+        cast(f32) y / scale,
+        cast(f32) width / scale,
+        cast(f32) height / scale
+    };
+    _ := G.set_text_cursor(live.window, bounds);
+}
+/// Text the input method is still composing, as Unicode scalars in `buffer`;
+/// returns how many it wrote. Wayland leaves the composition to wst, while X11
+/// and Windows input methods show it themselves, so it is empty there.
+ime_preedit :: (buffer: [*]u32, capacity: s32) -> s32 {
+    live := state();
+    if !G.window_valid(live.window) || capacity <= 0 return 0;
+    text := G.text_preedit(live.window);
+    defer text.free();
+    count: s32;
+    for scalar: text {
+        if count == capacity break;
+        buffer[count] = cast(u32) scalar;
+        count += 1;
+    }
+    return count;
+}
 configure_chrome :: (background: u32) -> s32 {
     return N.configure_chrome(background);
 }

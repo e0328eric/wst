@@ -681,7 +681,7 @@ hover_signature :: (
 /// returns the column after it.
 draw_preedit :: (t: *T.Terminal, start: s32) -> s32 {
     buffer: [128]u32;
-    count := N.ime_preedit(cast([*]u32) &buffer, 128);
+    count := P.ime_preedit(cast([*]u32) &buffer, 128);
     if count <= 0 return start;
     x := start;
     y := t.cursor_y;
@@ -731,7 +731,7 @@ draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused
     show_cursor: s32;
     if focused && t.cursor_visible && t.view_offset == 0 && !p.exited {
         // Input-method composition (preedit) is drawn underlined at the cursor.
-        N.ime_set_cursor(
+        P.ime_set_cursor(
             cast(s32) layout.viewport_x + t.cursor_x * cw,
             cast(s32) layout.viewport_y + t.cursor_y * ch,
             cw,
