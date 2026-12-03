@@ -344,7 +344,14 @@ draw_header :: (
     }
     if state.drop_index >= g.first && state.drop_index <= g.first + g.visible {
         x := g.tab_x + (state.drop_index - g.first) * (g.tab_width + g.tab_gap) - pixels(2, d);
-        P.rounded_rect(x, pixels(5, d), pixels(3, d), g.height - pixels(10, d), pixels(1, d), cfg.accent);
+        P.rounded_rect(
+            x,
+            pixels(5, d),
+            pixels(3, d),
+            g.height - pixels(10, d),
+            pixels(1, d),
+            cfg.accent
+        );
     }
     button(g.new_tab, h.kind == New_Tab, hover, d);
     plus(g.new_tab, d, muted);

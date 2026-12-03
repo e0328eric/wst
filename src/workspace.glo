@@ -140,7 +140,7 @@ move_tab :: (w: *Workspace, index: s32, position: s32) -> bool {
         i += step;
     }
     w.tabs[position] = tab;
-    if w.active == index                             w.active = position;
+    if      w.active == index                        w.active = position;
     else if index < w.active && w.active <= position w.active -= 1;
     else if position <= w.active && w.active < index w.active += 1;
     return true;
@@ -155,7 +155,7 @@ transfer_tab :: (
     pane_ids: *const [32]s32
 ) -> bool {
     if source == destination || index < 0 || index >= source.count ||
-        destination.count >= Max_Tabs || position < 0 || position > destination.count
+       destination.count >= Max_Tabs || position < 0 || position > destination.count
         return false;
     tab := source.tabs[index];
     assigned: u32;

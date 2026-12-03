@@ -54,7 +54,16 @@ runtime_only :: () #inline,always {
     _ := GetLastError();
 }
 
-#public Command_Kind :: enum { Rectangle; Glyph; Label; Rounded_Rect; Stroke; Image; Powerline; Color_Emoji; }
+#public Command_Kind :: enum {
+    Rectangle;
+    Glyph;
+    Label;
+    Rounded_Rect;
+    Stroke;
+    Image;
+    Powerline;
+    Color_Emoji;
+}
 #public Command :: struct {
     kind: Command_Kind;
     x: s32;
@@ -136,7 +145,7 @@ Window_State :: struct {
 select_state :: (value: ?*Window_State) {
     selected_state = value;
     if #pattern ?selected = value Emoji_Render.select_state(?&selected.emoji);
-    else                           Emoji_Render.select_state(null);
+    else                          Emoji_Render.select_state(null);
 }
 
 Font_Face :: struct {
@@ -856,8 +865,15 @@ draw :: (command: Command) {
         top := command.y;
         if command.kind == .Color_Emoji {
             if Emoji_Render.draw(
-                command.cp, command.color, command.x, top, command.width, command.height,
-                2 * live.current.cw, live.current.ch, scale
+                command.cp,
+                command.color,
+                command.x,
+                top,
+                command.width,
+                command.height,
+                2 * live.current.cw,
+                live.current.ch,
+                scale
             ) {
                 G.reset_clip();
                 return;
@@ -1122,9 +1138,12 @@ draw_cell :: (
         if bounds.width <= 0 || bounds.height <= 0 return;
     }
     // Default-background cells show the frame's translucent backdrop.
-    if paint_background && !(
-        !is_selected && (flags & 4) == 0 && (flags & Terminal.CELL_DEFAULT_BG) != 0 && over_backdrop(bg)
-    )
+    if paint_background &&
+       !(
+           !is_selected && (flags & 4) == 0 && (flags & Terminal.CELL_DEFAULT_BG) != 0 && over_backdrop(
+               bg
+           )
+       )
         emit(
             .{
                 .kind = .Rectangle,
@@ -1157,7 +1176,9 @@ draw_cell :: (
         kind: Command_Kind = .Glyph;
         top := y;
         if (flags & Terminal.CELL_EMOJI_STYLE) != 0 ||
-           ((flags & Terminal.CELL_TEXT_STYLE) == 0 && cp >= 128 && cp.is_unicode_emoji_presentation()) {
+            (
+                (flags & Terminal.CELL_TEXT_STYLE) == 0 && cp >= 128 && cp.is_unicode_emoji_presentation()
+            ) {
             kind = .Color_Emoji;
         } else {
             ensure_glyph_font(font, cp);
@@ -1432,7 +1453,8 @@ discard_unused_textures :: () -> bool {
     i := live.image_textures.count;
     while i > 0 {
         i -= 1;
-        if !live.image_textures[i].in_frame G.release_texture(live.image_textures.swap_remove(i).texture);
+        if !live.image_textures[i].in_frame
+            G.release_texture(live.image_textures.swap_remove(i).texture);
     }
     return live.image_textures.count != original;
 }
@@ -1557,7 +1579,8 @@ draw_grid :: (
     view_offset: s32 = 0
 ) {
     live := state();
-    if !live.active || cols <= 0 || cols > 512 || rows <= 0 || rows > 256 || cw <= 0 || ch <= 0 return;
+    if !live.active || cols <= 0 || cols > 512 || rows <= 0 || rows > 256 || cw <= 0 || ch <= 0
+        return;
     viewport: GN.Native_Rect = .{
         cast(f32) x,
         cast(f32) y,

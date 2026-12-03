@@ -132,7 +132,7 @@ draw_runs :: (glyph: *Glyph, x: s32, y: s32, scale: f32) {
     if w <= 0 || h <= 0 || w > 1024 || h > 1024 return false;
     // At high DPI, reduce the slot count to keep pixel storage under 4 MiB.
     slots := (1024 * 1024) / (cast(ssize) max_width * cast(ssize) max_height);
-    if slots < 1           slots = 1;
+    if slots < 1                slots = 1;
     if slots > live.cache.count slots = live.cache.count;
     glyph := cached_glyph(cp, fg, w, h, slots);
     if glyph.pixels.count == 0 return false;

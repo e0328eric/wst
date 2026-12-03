@@ -28,7 +28,9 @@ Chrome :: #import "chrome.glo";
 #import "Memory/Object";
 
 #comptime {
-    #if (OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc) && (OUT.os != .Linux || OUT.abi != .Gnu) {
+    #if(OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc) && (
+        OUT.os != .Linux || OUT.abi != .Gnu
+    ) {
         #compile_error "wst requires the Windows x64 MSVC or Linux GNU target";
     }
 }
@@ -183,7 +185,10 @@ install_keybindings :: (cfg: *C.Config) -> bool {
     ) != 0;
 }
 reload_notice :: () -> str {
-    return string_from_raw_parts(cast([*]const u8) &active_window.reload_notice_storage, active_window.reload_notice_count);
+    return string_from_raw_parts(
+        cast([*]const u8) &active_window.reload_notice_storage,
+        active_window.reload_notice_count
+    );
 }
 set_reload_notice :: (message: str, failed: bool) {
     active_window.reload_notice_count = message.count;
@@ -199,7 +204,11 @@ notice_hit :: (layout: L.Layout, x: s32, y: s32) -> bool {
         1,
         0
     );
-    return active_window.reload_notice_error && active_window.reload_notice_count > 0 && Chrome.contains(g.reset_zoom, x, y);
+    return active_window.reload_notice_error && active_window.reload_notice_count > 0 && Chrome.contains(
+        g.reset_zoom,
+        x,
+        y
+    );
 }
 utf8_append :: (bytes: *[..]u8, cp: u32) {
     if cp < 128 bytes.push(cast(u8) cp);
@@ -245,7 +254,7 @@ copy_selection :: (t: *T.Terminal, s: *Selection) {
             if (c.flags & 16) == 0 {
                 utf8_append(&bytes, c.codepoint);
                 if (c.flags & T.CELL_EMOJI_STYLE) != 0 utf8_append(&bytes, 16#fe0f);
-                if (c.flags & T.CELL_TEXT_STYLE) != 0 utf8_append(&bytes, 16#fe0e);
+                if (c.flags & T.CELL_TEXT_STYLE) != 0  utf8_append(&bytes, 16#fe0e);
             }
             col += 1;
         }
@@ -278,7 +287,9 @@ help :: () {
         print(
             "              [--profile ID] [--command COMMAND] [--hold] [--smoke-test [--capture BMP]] [--help]\n"
         );
-        print("Configuration: ./config.lua, then $XDG_CONFIG_HOME/wst/config.lua (~/.config/wst/config.lua).\n");
+        print(
+            "Configuration: ./config.lua, then $XDG_CONFIG_HOME/wst/config.lua (~/.config/wst/config.lua).\n"
+        );
         return;
     }
     print("wst: Windows terminal written in Glosso\n");
@@ -694,12 +705,19 @@ draw_preedit :: (t: *T.Terminal, start: s32) -> s32 {
         east := u.get_east_asian_width();
         width: s32 = 1;
         if u >= 128 && (east == .Wide || east == .Fullwidth) width = 2;
-        if x + width > t.cols break;
+        if x + width > t.cols                                break;
         at := y * t.cols + x;
         lead := style;
         if width == 2 lead |= 8;
         render_cells[at] = .{ u, t.default_fg, t.default_bg, lead, Colors.UNDERLINE_DEFAULT };
-        if width == 2 render_cells[at + 1] = .{ 0, t.default_fg, t.default_bg, T.CELL_DEFAULT_FG | T.CELL_DEFAULT_BG | 16, Colors.UNDERLINE_DEFAULT };
+        if width == 2
+            render_cells[at + 1] = .{
+                0,
+                t.default_fg,
+                t.default_bg,
+                T.CELL_DEFAULT_FG | T.CELL_DEFAULT_BG | 16,
+                Colors.UNDERLINE_DEFAULT
+            };
         x += width;
     }
     return x;
@@ -739,7 +757,7 @@ draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused
         );
         cursor_x = draw_preedit(t, cursor_x);
         if P.focus() == 0 || (P.ticks() / 550) % 2 == 0 show_cursor = 1;
-        if cursor_x >= t.cols show_cursor = 0;
+        if cursor_x >= t.cols                           show_cursor = 0;
     }
     _ := P.grid_context(id);
     P.grid_clipped(
@@ -828,7 +846,11 @@ render_workspace :: (
         divider := M.divider_geometry(workspace, cast(s32) node, U.body_rect(base), 6 * unit / 96);
         if divider.node >= 0 {
             rect := divider.rect;
-            hot := Chrome.contains(.{ rect.x, rect.y, rect.width, rect.height }, active_window.chrome.x, active_window.chrome.y) || (
+            hot := Chrome.contains(
+                .{ rect.x, rect.y, rect.width, rect.height },
+                active_window.chrome.x,
+                active_window.chrome.y
+            ) || (
                 active_window.divider_drag.active && active_window.divider_drag.node == cast(s32) node
             );
             ink := Chrome.mix(cfg.background, cfg.foreground, 16);
@@ -893,14 +915,7 @@ workspace_smoke :: (
     for i: 1..5 {
         id := cast(s32) i;
         layout := U.pane_layout(base, rects[id - 1]);
-        #assert U.open(
-            &book,
-            id,
-            cfg,
-            SMOKE_EXIT,
-            U.columns(layout, cw),
-            U.rows(layout, ch)
-        );
+        #assert U.open(&book, id, cfg, SMOKE_EXIT, U.columns(layout, cw), U.rows(layout, ch));
     }
     // Transfer the exercised VT/Unicode buffer into the first visible pane.
     T.release(&book.panes[0].terminal);
@@ -1098,7 +1113,8 @@ open_window :: (app: *App_Window, hidden: bool) -> bool {
         cast(s32) hidden,
         cfg.window_opacity,
         app.discrete_gpu
-    ) == 0 return false;
+    ) == 0
+        return false;
     app.hwnd = N.gui_window_handle();
     if !install_keybindings(cfg) return false;
     P.set_colors(cfg.selection_fg, cfg.selection_bg, cfg.cursor_text);
@@ -1108,7 +1124,16 @@ open_window :: (app: *App_Window, hidden: bool) -> bool {
 }
 
 size_window :: (app: *App_Window) {
-    refresh_layout(&app.book, &app.workspace, &app.cfg, &app.layout, &app.width, &app.height, &app.cw, &app.ch);
+    refresh_layout(
+        &app.book,
+        &app.workspace,
+        &app.cfg,
+        &app.layout,
+        &app.width,
+        &app.height,
+        &app.cw,
+        &app.ch
+    );
     P.invalidate_frame();
     app.dirty = true;
 }
@@ -1132,7 +1157,7 @@ window_wait :: () -> s32 {
     wait_ms := clamp(cast(s32)(550 - now % 550), 0, 100);
     for app: windows {
         if app.dirty && app.width > 0 && app.height > 0 return 0;
-        if !app.config_watch.active continue;
+        if !app.config_watch.active                     continue;
         next_poll := app.config_watch.last_poll + 250;
         if now >= next_poll return 0;
         remaining := cast(s32)(next_poll - now);
@@ -1151,8 +1176,13 @@ tab_drop_index :: (app: *App_Window, screen: N.Point) -> s32 {
     if app.chrome.menu_open return -1;
     client := screen;
     if !N.screen_to_client(app.hwnd, &client) return -1;
-    header := Chrome.geometry(app.width, cast(s32) app.layout.header_height, app.dpi,
-        app.workspace.count, app.workspace.active);
+    header := Chrome.geometry(
+        app.width,
+        cast(s32) app.layout.header_height,
+        app.dpi,
+        app.workspace.count,
+        app.workspace.active
+    );
     return Chrome.tab_insertion(&header, client.x, client.y);
 }
 
@@ -1193,8 +1223,17 @@ detach_tab :: (source: *App_Window, index: s32, screen: N.Point) -> bool {
         R.start(&target.reload_state, &source.reload_state.file_config);
         target.base_font_size = source.base_font_size;
         target.discrete_gpu = source.discrete_gpu;
-        if open_window(target, true) && N.position_window(screen) && (!visible || N.window_show(false) != 0) &&
-           U.transfer_tab(&source.book, &source.workspace, index, &target.book, &target.workspace, 0) {
+        if open_window(target, true) && N.position_window(screen) && (
+            !visible || N.window_show(false) != 0
+        ) &&
+            U.transfer_tab(
+                &source.book,
+                &source.workspace,
+                index,
+                &target.book,
+                &target.workspace,
+                0
+            ) {
             windows.push(target);
             size_window(target);
             _ := select_window(source);
@@ -1242,20 +1281,35 @@ move_tab_drag :: (source: *App_Window, x: s32, y: s32, released: bool) {
     }
 }
 
-drop_on_rail :: (source: *App_Window, target: *App_Window, index: s32, position: s32, released: bool) {
+drop_on_rail :: (
+    source: *App_Window,
+    target: *App_Window,
+    index: s32,
+    position: s32,
+    released: bool
+) {
     if !released {
-        if target == source || U.can_transfer_tab(&source.workspace, index, &target.book, &target.workspace)
+        if target == source ||
+           U.can_transfer_tab(&source.workspace, index, &target.book, &target.workspace)
             set_tab_drop(?target, position);
-        else set_tab_drop(null, -1);
+        else
+            set_tab_drop(null, -1);
         return;
     }
     if target == source {
         next := position;
-        if next > index next -= 1;
+        if next > index                               next -= 1;
         if M.move_tab(&source.workspace, index, next) size_window(source);
         return;
     }
-    if !U.transfer_tab(&source.book, &source.workspace, index, &target.book, &target.workspace, position) {
+    if !U.transfer_tab(
+        &source.book,
+        &source.workspace,
+        index,
+        &target.book,
+        &target.workspace,
+        position
+    ) {
         set_reload_notice("The destination window has no room for this tab.", true);
         source.dirty = true;
         return;
@@ -1365,7 +1419,8 @@ step_window :: (app: *App_Window) -> bool {
             app.pointer_claimed = report_pointer(app, event);
             continue;
         }
-        if app.pointer_claimed && (event.kind == 6 || event.kind == 7 || event.kind == 8 || event.kind == 10)
+        if app.pointer_claimed &&
+           (event.kind == 6 || event.kind == 7 || event.kind == 8 || event.kind == 10)
             continue;
         if event.kind == 11 app.mouse = .{};
         if app.tab_drag.index >= 0 {
@@ -1379,24 +1434,30 @@ step_window :: (app: *App_Window) -> bool {
             }
             cancel_tab_drag(app);
             if event.kind == 11 || (event.kind == 1 && event.a == 27) ||
-               (event.kind == 2 && event.length == 1 && event.text[0] == 27) continue;
+               (event.kind == 2 && event.length == 1 && event.text[0] == 27)
+                continue;
         }
         if event.kind == P.Gui_Failure {
             reason := P.error().to_string().clone();
             defer reason.free();
             if P.ticks() < app.next_graphics_retry {
-                P.error_dialog(tprint(
-                    "The terminal window failed again shortly after reopening. Restart wst.\n\n{}",
-                    reason
-                ).c_string());
+                P.error_dialog(
+                    tprint(
+                        "The terminal window failed again shortly after reopening. Restart wst.\n\n{}",
+                        reason
+                    ).c_string()
+                );
                 app.failed = true;
                 return false;
             }
             if P.recover_window() == 0 || !install_keybindings(cfg) {
-                P.error_dialog(tprint(
-                    "Could not restore the terminal window. Restart wst.\n\nWindow update failed\n{}\n\nRecovery failed\n{}",
-                    reason, P.error().to_string()
-                ).c_string());
+                P.error_dialog(
+                    tprint(
+                        "Could not restore the terminal window. Restart wst.\n\nWindow update failed\n{}\n\nRecovery failed\n{}",
+                        reason,
+                        P.error().to_string()
+                    ).c_string()
+                );
                 app.failed = true;
                 return false;
             }
@@ -1471,7 +1532,16 @@ step_window :: (app: *App_Window) -> bool {
         } else if event.kind == 3 {
             app.chrome.menu_open = false;
             app.chrome.pressed = 0;
-            refresh_layout(book, workspace, cfg, &app.layout, &app.width, &app.height, &app.cw, &app.ch);
+            refresh_layout(
+                book,
+                workspace,
+                cfg,
+                &app.layout,
+                &app.width,
+                &app.height,
+                &app.cw,
+                &app.ch
+            );
             U.end_drag(book);
             P.invalidate_frame();
             app.dirty = true;
@@ -1512,7 +1582,16 @@ step_window :: (app: *App_Window) -> bool {
                 if action == .Zoom_Out   zoom = -1;
                 if action == .Reset_Zoom zoom = 2;
                 set_zoom(cfg, V.font_size(cfg.font_size, app.base_font_size, zoom));
-                refresh_layout(book, workspace, cfg, &app.layout, &app.width, &app.height, &app.cw, &app.ch);
+                refresh_layout(
+                    book,
+                    workspace,
+                    cfg,
+                    &app.layout,
+                    &app.width,
+                    &app.height,
+                    &app.cw,
+                    &app.ch
+                );
                 app.dirty = true;
             } else if action == .Scroll_Page_Up || action == .Scroll_Page_Down || action == .Scroll_Top ||
                 action == .Scroll_Bottom || action == .Scroll_Line_Up || action == .Scroll_Line_Down {
@@ -1561,7 +1640,9 @@ step_window :: (app: *App_Window) -> bool {
                 app.dirty = true;
                 continue;
             }
-            if app.chrome.y >= 0 && app.chrome.y < cast(s32) app.layout.header_height && (event.b & 2) == 0 {
+            if app.chrome.y >= 0 && app.chrome.y < cast(s32) app.layout.header_height && (
+                event.b & 2
+            ) == 0 {
                 direction: s32 = 1;
                 if event.a > 0 direction = -1;
                 _ := M.cycle_tab(workspace, direction);
@@ -1595,7 +1676,16 @@ step_window :: (app: *App_Window) -> bool {
             }
             if wheel.zoom_steps != 0 {
                 set_zoom(cfg, cfg.font_size + wheel.zoom_steps);
-                refresh_layout(book, workspace, cfg, &app.layout, &app.width, &app.height, &app.cw, &app.ch);
+                refresh_layout(
+                    book,
+                    workspace,
+                    cfg,
+                    &app.layout,
+                    &app.width,
+                    &app.height,
+                    &app.cw,
+                    &app.ch
+                );
             }
             if wheel.scroll_lines != 0 T.scroll_view(t, wheel.scroll_lines);
             selection.active = false;
@@ -1694,7 +1784,16 @@ step_window :: (app: *App_Window) -> bool {
             }
             if zoom != 0 {
                 set_zoom(cfg, V.font_size(cfg.font_size, app.base_font_size, zoom));
-                refresh_layout(book, workspace, cfg, &app.layout, &app.width, &app.height, &app.cw, &app.ch);
+                refresh_layout(
+                    book,
+                    workspace,
+                    cfg,
+                    &app.layout,
+                    &app.width,
+                    &app.height,
+                    &app.cw,
+                    &app.ch
+                );
                 app.dirty = true;
                 continue;
             }
@@ -1833,7 +1932,9 @@ step_window :: (app: *App_Window) -> bool {
     }
     if workspace.count == 0 return false;
     hover_x, hover_y: s32;
-    if P.pointer_position(&hover_x, &hover_y) && (hover_x != app.chrome.x || hover_y != app.chrome.y) {
+    if P.pointer_position(&hover_x, &hover_y) && (
+        hover_x != app.chrome.x || hover_y != app.chrome.y
+    ) {
         before := hover_signature(
             book,
             workspace,

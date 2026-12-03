@@ -13,7 +13,8 @@ clay_library_source :: () -> str {
     source := tprint("{}/../vendor/clay/clay.c", path_dirname(location.filename));
     #if OUT.os != .Windows {
         source = gnu_abi_source(path_dirname(location.filename));
-        if source.count == 0 return "#comptime { #compile_error \"could not prepare Clay for this target\"; }";
+        if source.count == 0
+            return "#comptime { #compile_error \"could not prepare Clay for this target\"; }";
     }
     sources := .[source];
     if Native_Compile_Output.compile_c_archive(

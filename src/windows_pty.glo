@@ -621,7 +621,13 @@ wait :: (milliseconds: s32) {
             for j: 0..slot_count if slots[j].active != 0 {
                 if WaitForSingleObject((cast(*Pty_Session) slots[j].active).ready, 0) == 0 return;
             }
-            _ := MsgWaitForMultipleObjectsEx(1, cast(usize) &output_wake, cast(u32) duration, 16#4ff, 4);
+            _ := MsgWaitForMultipleObjectsEx(
+                1,
+                cast(usize) &output_wake,
+                cast(u32) duration,
+                16#4ff,
+                4
+            );
             return;
         }
         handles[count] = (cast(*Pty_Session) slots[i].active).ready;
@@ -896,7 +902,8 @@ pty_create_at :: (command: cstr, directory: cstr, cols: s32, rows: s32) -> s32 {
     id: s32 = 1;
     while id < slot_count && slots[id].allocated id += 1;
     if id == slot_count {
-        if slot_count == slot_capacity && !grow_slots() return windows_error("Creating ConPTY session");
+        if slot_count == slot_capacity && !grow_slots()
+            return windows_error("Creating ConPTY session");
         slot_count += 1;
         slots = slot_table();
     }

@@ -86,7 +86,8 @@ transfer_tab :: (
     destination: *M.Workspace,
     position: s32
 ) -> bool {
-    if source_book == destination_book || !can_transfer_tab(source, index, destination_book, destination)
+    if source_book == destination_book ||
+       !can_transfer_tab(source, index, destination_book, destination)
         return false;
     ids, pane_ids: [32]s32;
     count := M.pane_order(source, index, &ids);

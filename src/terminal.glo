@@ -390,7 +390,14 @@ mouse_report :: (t: *const Terminal, button: s32, col: s32, row: s32, mods: s32,
     }
     x := term_clamp(col + 1, 1, 223);
     y := term_clamp(row + 1, 1, 223);
-    bytes: [6]u8 = .[16#1b, #char "[", #char "M", cast(u8)(32 + code), cast(u8)(32 + x), cast(u8)(32 + y)];
+    bytes: [6]u8 = .[
+        16#1b,
+        #char "[",
+        #char "M",
+        cast(u8)(32 + code),
+        cast(u8)(32 + x),
+        cast(u8)(32 + y)
+    ];
     return tprint("{}", cast(str) bytes[..]);
 }
 wheel_report :: (t: *const Terminal, up: bool, col: s32, row: s32, mods: s32) -> str {
@@ -849,7 +856,7 @@ term_mode :: (t: *Terminal, enable: bool) {
             } else if a == 25 t.cursor_visible = enable;
             else if a == 2004 t.bracketed_paste = enable;
             else if a == 9 || a == 1000 || a == 1002 || a == 1003 {
-                if enable                    t.mouse_tracking = a;
+                if      enable                t.mouse_tracking = a;
                 else if t.mouse_tracking == a t.mouse_tracking = 0;
             } else if a == 1006 t.mouse_sgr = enable;
             else if a == 1007 t.alternate_scroll = enable;

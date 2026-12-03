@@ -285,7 +285,7 @@ read_text :: (state: *void, key: str, destination: *str, allow_empty: bool) -> b
 read_font_family :: (state: *void, key: str, destination: *str) -> bool {
     expected := "a family name or a non-empty array of family names without commas";
     if value_type(state, -1) == LUA_STRING return read_text(state, key, destination, false);
-    if value_type(state, -1) != LUA_TABLE return bad_field(key, expected);
+    if value_type(state, -1) != LUA_TABLE  return bad_field(key, expected);
     table_index := get_top(state);
     length := raw_length(state, table_index);
     if length == 0 || length > 32 return bad_field(key, expected);
@@ -311,7 +311,7 @@ read_font_family :: (state: *void, key: str, destination: *str) -> bool {
         }
         name := lua_text(state, -1);
         if name.count == 0 || name.contains(",") || has_zero(name) || !name.string_is_valid() ||
-           joined.count + name.count > 32766 {
+            joined.count + name.count > 32766 {
             joined.free();
             return bad_field(key, expected);
         }
@@ -626,7 +626,7 @@ read_profiles :: (state: *void, cfg: *Config) -> bool {
                     return bad_field(field, "a display name of 1..256 UTF-8 bytes");
             } else if key == "shell" {
                 if !read_text(state, field, &p.shell, false) return false;
-                if !valid_shell(p.shell) return bad_field(field, SHELL_CHOICES);
+                if !valid_shell(p.shell)                     return bad_field(field, SHELL_CHOICES);
             } else if key == "command" {
                 if !read_text(state, field, &p.command, true) return false;
             } else if key == "starting_directory" {

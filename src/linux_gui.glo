@@ -77,16 +77,18 @@ DOUBLE_CLICK_MS :: 500;
 
 #public Window_Context :: struct {
     #private {
-        window: usize;
-        // Standard cursors belong to GLFW, which Gui terminates with its window.
-        cursors: [4]usize;
-        cursor: s32 = -1;
-        opacity_value: f32 = 1;
-        // Without an alpha framebuffer (X11 without a compositing manager),
-        // opacity falls back to dimming the whole window.
-        opacity_whole_window: bool;
-        drag_tick: u64;
-        drag_point: Point;
+
+    window: usize;
+    // Standard cursors belong to GLFW, which Gui terminates with its window.
+    cursors: [4]usize;
+    cursor: s32 = -1;
+    opacity_value: f32 = 1;
+    // Without an alpha framebuffer (X11 without a compositing manager),
+    // opacity falls back to dimming the whole window.
+    opacity_whole_window: bool;
+    drag_tick: u64;
+    drag_point: Point;
+
     }
 }
 #public Empty_Window_Context :: Window_Context.{};
@@ -123,7 +125,12 @@ set_cursor :: (shape: s32) {
     window := platform_window();
     state := window_context();
     if window == 0 || state.window != window || shape == state.cursor return;
-    shapes: [4]s32 = .[GLFW_IBEAM_CURSOR, GLFW_RESIZE_EW_CURSOR, GLFW_RESIZE_NS_CURSOR, GLFW_ARROW_CURSOR];
+    shapes: [4]s32 = .[
+        GLFW_IBEAM_CURSOR,
+        GLFW_RESIZE_EW_CURSOR,
+        GLFW_RESIZE_NS_CURSOR,
+        GLFW_ARROW_CURSOR
+    ];
     if state.cursors[shape] == 0 state.cursors[shape] = glfwCreateStandardCursor(shapes[shape]);
     glfwSetCursor(window, state.cursors[shape]);
     state.cursor = shape;
@@ -169,7 +176,8 @@ window_opacity :: () -> f32 {
 /// opaque; the compositor blends the premultiplied frame with the desktop.
 background_opacity :: () -> f32 {
     state := window_context();
-    if state.window == 0 || state.window != platform_window() || state.opacity_whole_window return 1;
+    if state.window == 0 || state.window != platform_window() || state.opacity_whole_window
+        return 1;
     return state.opacity_value;
 }
 set_window_opacity :: (value: f32) -> s32 {
@@ -182,8 +190,10 @@ set_window_opacity :: (value: f32) -> s32 {
     // Gui creates wst's window `.Transparent`; the frame's alpha reaches the
     // compositor only when it granted an alpha framebuffer.
     whole_window := value < 1 && glfwGetWindowAttrib(window, GLFW_TRANSPARENT_FRAMEBUFFER) == 0;
-    if whole_window && wayland() return failure("Setting window opacity", "surface has no alpha channel");
-    if whole_window || state.opacity_whole_window glfwSetWindowOpacity(window, ifx whole_window value else 1);
+    if whole_window && wayland()
+        return failure("Setting window opacity", "surface has no alpha channel");
+    if whole_window || state.opacity_whole_window
+        glfwSetWindowOpacity(window, ifx whole_window value else 1);
     state.opacity_whole_window = whole_window;
     state.opacity_value = value;
     return 1;
@@ -219,8 +229,8 @@ restore_window_placement :: (placement: *const Window_Placement) -> s32 {
     if placement.width > 0 && placement.height > 0
         glfwSetWindowSize(window, placement.width, placement.height);
     if placement.position_known && !wayland() glfwSetWindowPos(window, placement.x, placement.y);
-    if placement.maximized glfwMaximizeWindow(window);
-    if placement.visible   glfwShowWindow(window);
+    if placement.maximized                    glfwMaximizeWindow(window);
+    if placement.visible                      glfwShowWindow(window);
     return 1;
 }
 window_maximized :: () -> s32 {
@@ -235,7 +245,7 @@ window_action :: (action: s32) -> s32 {
     if action == 1 glfwIconifyWindow(window);
     else if action == 2 {
         if glfwGetWindowAttrib(window, GLFW_MAXIMIZED) != 0 glfwRestoreWindow(window);
-        else                                              glfwMaximizeWindow(window);
+        else                                                glfwMaximizeWindow(window);
     } else if action == 3 glfwSetWindowShouldClose(window, 1);
     else return failure("Controlling terminal window", "invalid action");
     return 1;
@@ -274,7 +284,7 @@ client_to_screen :: (x: s32, y: s32, point: *Point) -> bool {
     window := platform_window();
     point.* = .{ x, y };
     if window == 0 return false;
-    if wayland() return true;
+    if wayland()   return true;
     left, top: s32;
     glfwGetWindowPos(window, &left, &top);
     scale := units_per_pixel();
@@ -285,7 +295,7 @@ client_to_screen :: (x: s32, y: s32, point: *Point) -> bool {
 
 screen_to_client :: (window: usize, point: *Point) -> bool {
     if window == 0 || window != platform_window() return false;
-    if wayland() return true;
+    if wayland()                                  return true;
     left, top: s32;
     glfwGetWindowPos(window, &left, &top);
     scale := units_per_pixel();
@@ -309,7 +319,7 @@ window_at :: (point: Point) -> usize {
 position_window :: (point: Point) -> bool {
     window := platform_window();
     if window == 0 return false;
-    if wayland() return true;
+    if wayland()   return true;
     scale := units_per_pixel();
     x := cast(s32)(cast(f32)(point.x - 48 * window_dpi() / 96) * scale);
     y := cast(s32)(cast(f32)(point.y - 18 * window_dpi() / 96) * scale);
@@ -337,8 +347,7 @@ error_dialog :: (message: cstr) {
     if cast(usize) message.data != 0 value = message.to_string();
     eprint("wst: {}\n", value);
 }
-help_dialog :: (message: cstr) {
-}
+help_dialog :: (message: cstr) {}
 gui_window_handle :: () -> usize {
     return platform_window();
 }
@@ -368,7 +377,8 @@ window_minimum :: (width: *s32, height: *s32) -> s32 {
 /// Width and height are physical client pixels; zero keeps that dimension.
 resize_client :: (width: s32, height: s32) -> s32 {
     window := platform_window();
-    if window == 0 || width < 0 || height < 0 return failure("Resizing terminal window", "invalid size");
+    if window == 0 || width < 0 || height < 0
+        return failure("Resizing terminal window", "invalid size");
     if width == 0 && height == 0 return 1;
     pixels, rows: s32;
     glfwGetFramebufferSize(window, &pixels, &rows);
@@ -380,11 +390,7 @@ resize_client :: (width: s32, height: s32) -> s32 {
     // A maximized or tiled window keeps the size its compositor chose.
     if glfwGetWindowAttrib(window, GLFW_MAXIMIZED) != 0 return 1;
     scale := units_per_pixel();
-    glfwSetWindowSize(
-        window,
-        round_up(cast(f32) width * scale),
-        round_up(cast(f32) height * scale)
-    );
+    glfwSetWindowSize(window, round_up(cast(f32) width * scale), round_up(cast(f32) height * scale));
     return 1;
 }
 grid_client_pixels :: (count: s32, cell: s32, padding: s32, chrome: s32, dpi: s32) -> s32 {
@@ -409,8 +415,7 @@ pointer_cursor :: (axis: s32) {
 pointer_arrow :: () {
     set_cursor(3);
 }
-cancel_pointer :: () {
-}
+cancel_pointer :: () {}
 
 /// The text a key produces with Shift (1), Ctrl (2) and Alt (4), as the US
 /// layout's control characters define it. The key's own character comes from
@@ -478,26 +483,26 @@ round_up :: (value: f32) -> s32 {
 }
 
 us_characters :: (key: s32) -> u32 {
-    if key == 32                    return 32;
-    if key >= 48 && key <= 57       return cast(u32) key;
-    if key >= 65 && key <= 90       return cast(u32)(key + 32);
-    if key >= 96 && key <= 105      return cast(u32)(key - 48);
-    if key == 106 return #char "*";
-    if key == 107 return #char "+";
-    if key == 109 return #char "-";
-    if key == 110 return #char ".";
-    if key == 111 return #char "/";
-    if key == 186 return #char ";";
-    if key == 187 return #char "=";
-    if key == 188 return #char ",";
-    if key == 189 return #char "-";
-    if key == 190 return #char ".";
-    if key == 191 return #char "/";
-    if key == 192 return #char "`";
-    if key == 219 return #char "[";
-    if key == 220 return #char "\\";
-    if key == 221 return #char "]";
-    if key == 222 return #char "'";
+    if key == 32               return 32;
+    if key >= 48 && key <= 57  return cast(u32) key;
+    if key >= 65 && key <= 90  return cast(u32)(key + 32);
+    if key >= 96 && key <= 105 return cast(u32)(key - 48);
+    if key == 106              return #char "*";
+    if key == 107              return #char "+";
+    if key == 109              return #char "-";
+    if key == 110              return #char ".";
+    if key == 111              return #char "/";
+    if key == 186              return #char ";";
+    if key == 187              return #char "=";
+    if key == 188              return #char ",";
+    if key == 189              return #char "-";
+    if key == 190              return #char ".";
+    if key == 191              return #char "/";
+    if key == 192              return #char "`";
+    if key == 219              return #char "[";
+    if key == 220              return #char "\\";
+    if key == 221              return #char "]";
+    if key == 222              return #char "'";
     return 0;
 }
 
@@ -529,7 +534,8 @@ shifted :: (base: u32) -> u32 {
     }
     if base > 127 {
         // Non-ASCII letters of other layouts: Unicode's simple uppercase.
-        if (base >= 16#e0 && base <= 16#fe && base != 16#f7) || (base >= 16#3b1 && base <= 16#3c9) ||
+        if (base >= 16#e0 && base <= 16#fe && base != 16#f7) ||
+           (base >= 16#3b1 && base <= 16#3c9) ||
            (base >= 16#430 && base <= 16#44f)
             return base - 32;
     }
@@ -539,13 +545,13 @@ shifted :: (base: u32) -> u32 {
 /// C0 control character of Ctrl+key, or -1 when the chord has none.
 control_character :: (base: u32, shift: bool) -> s32 {
     if base >= #char "a" && base <= #char "z" return cast(s32)(base - #char "a" + 1);
-    if base == #char "[" return 27;
-    if base == #char "\\" return 28;
-    if base == #char "]" return 29;
-    if base == 32 return 0;
-    if shift && base == #char "2" return 0;
-    if shift && base == #char "6" return 30;
-    if shift && base == #char "-" return 31;
+    if base == #char "["                      return 27;
+    if base == #char "\\"                     return 28;
+    if base == #char "]"                      return 29;
+    if base == 32                             return 0;
+    if shift && base == #char "2"             return 0;
+    if shift && base == #char "6"             return 30;
+    if shift && base == #char "-"             return 31;
     return -1;
 }
 

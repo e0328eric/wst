@@ -139,17 +139,19 @@ Release_Queue :: struct {
 }
 #public Window_Context :: struct {
     #private {
-        observed_window: Handle;
-        next: ?*Window_Context;
-        held_buttons: u32;
-        release_queues: [3]Release_Queue;
-        chrome_window: Handle;
-        chrome_background: u32;
-        chrome_theme_valid: bool;
-        opacity_window: Handle;
-        opacity_value: f32 = 1;
-        drag_tick: u64;
-        drag_point: Point;
+
+    observed_window: Handle;
+    next: ?*Window_Context;
+    held_buttons: u32;
+    release_queues: [3]Release_Queue;
+    chrome_window: Handle;
+    chrome_background: u32;
+    chrome_theme_valid: bool;
+    opacity_window: Handle;
+    opacity_value: f32 = 1;
+    drag_tick: u64;
+    drag_point: Point;
+
     }
 }
 #public Empty_Window_Context :: Window_Context.{};
@@ -302,7 +304,7 @@ gui_bind :: () -> s32 {
     if Presentation.composed(window) != 1
         return win_error(50, "Attaching opacity-compatible presentation");
     state := window_context();
-    if state.observed_window == window return 1;
+    if state.observed_window == window    return 1;
     if window_context_for(window) != null return win_error(87, "Attaching Gui window services");
     gui_unbind();
     if observation_hook == 0 {
@@ -419,13 +421,15 @@ window_show :: (startup: bool = true) -> s32 {
 save_window_placement :: (placement: *Window_Placement) -> s32 {
     window := platform_window();
     placement.length = cast(u32) size_of(Window_Placement);
-    if GetWindowPlacement(window, placement) == 0 return P.windows_error("Reading terminal window placement");
-    if IsWindowVisible(window) == 0 placement.show_command = 0;
+    if GetWindowPlacement(window, placement) == 0
+        return P.windows_error("Reading terminal window placement");
+    if      IsWindowVisible(window) == 0                        placement.show_command = 0;
     else if placement.show_command == 1 && GetFocus() != window placement.show_command = 4; // SW_SHOWNOACTIVATE
     return 1;
 }
 restore_window_placement :: (placement: *const Window_Placement) -> s32 {
-    if SetWindowPlacement(platform_window(), placement) == 0 return P.windows_error("Restoring terminal window placement");
+    if SetWindowPlacement(platform_window(), placement) == 0
+        return P.windows_error("Restoring terminal window placement");
     return 1;
 }
 window_maximized :: () -> s32 {
@@ -501,7 +505,7 @@ window_at :: (point: Point) -> Handle {
 /// Put a newly detached window beside the drop point and keep its title rail visible.
 position_window :: (point: Point) -> bool {
     window := platform_window();
-    if window == 0 return false;
+    if window == 0           return false;
     if IsZoomed(window) != 0 _ := ShowWindow(window, 9); // SW_RESTORE
     bounds: Rect;
     if GetWindowRect(window, &bounds) == 0 return false;

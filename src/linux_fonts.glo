@@ -104,14 +104,18 @@ sfnt_copy :: (source: [*]const u8, bytes: s64, index: u32, face: *Face) -> bool 
         total += (length + 3) & ~cast(ssize) 3;
     }
     // stb_truetype reads TrueType and CFF outlines, not CFF2 or color bitmaps.
-    if !outlines return failed("Font has no TrueType or CFF outlines") != 0;
+    if !outlines                return failed("Font has no TrueType or CFF outlines") != 0;
     if total > 32 * 1024 * 1024 return failed("Font exceeds the Gui font limit") != 0;
     #pattern ?allocation := mem_alloc_raw(Layout.bytes(cast(ssize) total)) else {
         return failed("Allocating font bytes") != 0;
     }
     output := cast([*]u8) allocation;
     _ := mem_fill(allocation, cast(ssize) total, 0);
-    _ := mem_copy_nonoverlapping(allocation, cast(*const void)(source + offset), cast(ssize) directory);
+    _ := mem_copy_nonoverlapping(
+        allocation,
+        cast(*const void)(source + offset),
+        cast(ssize) directory
+    );
     at := directory;
     head_at: ssize;
     hhea_at: ssize;
@@ -165,9 +169,9 @@ choose_cmap :: (face: *Face, at: ssize, length: ssize) {
         if sub + 4 > at + length continue;
         format := be16(data + sub);
         rank: s32;
-        if format == 12 && ((platform == 3 && encoding == 10) || platform == 0) rank = 3;
-        else if format == 4 && ((platform == 3 && encoding == 1) || platform == 0) rank = 2;
-        else if format == 4 && platform == 3 && encoding == 0 rank = 1;
+        if      format == 12 && ((platform == 3 && encoding == 10) || platform == 0) rank = 3;
+        else if format == 4 && ((platform == 3 && encoding == 1) || platform == 0)   rank = 2;
+        else if format == 4 && platform == 3 && encoding == 0                        rank = 1;
         if rank > best_rank {
             best_rank = rank;
             face.cmap = sub;
@@ -192,9 +196,9 @@ glyph_for :: (face: *Face, cp: u32) -> u32 {
             group := data + at + 16 + 12 * middle;
             first := be32(group);
             last := be32(group + 4);
-            if cp < first        high = middle;
-            else if cp > last    low = middle + 1;
-            else                 return be32(group + 8) + (cp - first);
+            if      cp < first high = middle;
+            else if cp > last  low = middle + 1;
+            else               return be32(group + 8) + (cp - first);
         }
         return 0;
     }
@@ -238,15 +242,15 @@ required_codepoint :: (pattern: str) -> u32 {
     if pattern.starts_with(":lang=ko") return 16#ac00;
     if pattern.starts_with(":lang=ja") return 16#3042;
     if pattern.starts_with(":lang=zh") return 16#4e2d;
-    if pattern == "emoji" return 16#1f600;
+    if pattern == "emoji"              return 16#1f600;
     prefix := ":charset=";
     if pattern.starts_with(prefix) {
         cp: u32;
         for i: prefix.count..pattern.count {
             c := pattern[i];
-            if c >= #char "0" && c <= #char "9"      cp = cp * 16 + cast(u32)(c - #char "0");
+            if      c >= #char "0" && c <= #char "9" cp = cp * 16 + cast(u32)(c - #char "0");
             else if c >= #char "a" && c <= #char "f" cp = cp * 16 + cast(u32)(c - #char "a" + 10);
-            else return 0;
+            else                                     return 0;
         }
         return cp;
     }
@@ -287,7 +291,8 @@ font_pattern :: (family: str, bold: bool) -> str {
     } else {
         for i: 0..family.count {
             c := family[i];
-            if c == #char "-" || c == #char ":" || c == #char "," || c == #char "\\" pattern.push(#char "\\");
+            if c == #char "-" || c == #char ":" || c == #char "," || c == #char "\\"
+                pattern.push(#char "\\");
             pattern.push(c);
         }
     }
@@ -384,17 +389,13 @@ open_face :: (family: str, bold: bool, matched_family: *bool) -> ?*Face {
             tried += 1;
             // fontconfig ranks fonts that cover a requested charset first.
             if tried > 64 || (tried > 8 && pattern.starts_with(":charset=")) break;
-            if !load_candidate(fields[0], index, required, face) continue;
+            if !load_candidate(fields[0], index, required, face)             continue;
             face.references = 1;
             matched_family.* = family_listed(fields[2], family) || family[0] == #char ":" ||
                 family == "monospace" || family == "sans-serif" || family == "emoji";
-            matches.push(.{
-                pattern.clone(),
-                fields[0].clone(),
-                index,
-                fields[2].clone(),
-                matched_family.*
-            });
+            matches.push(
+                .{ pattern.clone(), fields[0].clone(), index, fields[2].clone(), matched_family.* }
+            );
             return ?face;
         }
         _ := failed(tprint("No installed font that Gui can render matches {}", family));

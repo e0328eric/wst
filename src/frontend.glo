@@ -42,7 +42,7 @@ state :: () -> *Window_Context #inline,always {
 /// is ready for open(), and null restores the default context.
 #public select_window :: (value: ?*Window_Context) -> bool {
     target := &default_window;
-    if #pattern ?selected = value target = selected;
+    if #pattern ?selected = value                               target = selected;
     if target.window.id != 0 && !G.select_window(target.window) return false;
     selected_window = value;
     if #pattern ?selected = value {
@@ -58,8 +58,14 @@ state :: () -> *Window_Context #inline,always {
 }
 
 #public open :: (
-    family: cstr, size: s32, cols: s32, rows: s32, padding: s32, hidden: s32,
-    opacity: f32 = 1, discrete_gpu: bool = false
+    family: cstr,
+    size: s32,
+    cols: s32,
+    rows: s32,
+    padding: s32,
+    hidden: s32,
+    opacity: f32 = 1,
+    discrete_gpu: bool = false
 ) -> s32 {
     if !valid_geometry(cols, rows, padding) || cols == 0 || rows == 0
         return N.set_error("Invalid initial terminal grid");
@@ -69,8 +75,15 @@ state :: () -> *Window_Context #inline,always {
 }
 
 open_window :: (
-    family: cstr, size: s32, cols: s32, rows: s32, padding: s32, hidden: s32,
-    opacity: f32, discrete_gpu: bool, placement: ?*N.Window_Placement
+    family: cstr,
+    size: s32,
+    cols: s32,
+    rows: s32,
+    padding: s32,
+    hidden: s32,
+    opacity: f32,
+    discrete_gpu: bool,
+    placement: ?*N.Window_Placement
 ) -> s32 {
     live := state();
     if G.window_valid(live.window) return N.set_error("A wst window is already open");
@@ -81,7 +94,7 @@ open_window :: (
         // window that will be shown is created visible.
         visible := hidden == 0;
         if #pattern ?saved = placement visible = saved.visible;
-        if visible flags = G.Window_Flags.High_Dpi;
+        if visible                     flags = G.Window_Flags.High_Dpi;
     }
     if discrete_gpu flags |= G.Window_Flags.High_Performance_Gpu;
     // Per-pixel alpha lets window_opacity fade only the terminal background.
@@ -153,7 +166,8 @@ recover_window :: () -> s32 {
     opacity := N.window_opacity();
     ligatures := R.ligatures_enabled();
     close_surface();
-    if open_window(family.c_string(), size, 0, 0, 0, 1, opacity, state().discrete_gpu, ?&placement) == 0 return 0;
+    if open_window(family.c_string(), size, 0, 0, 0, 1, opacity, state().discrete_gpu, ?&placement) == 0
+        return 0;
     R.set_ligatures(ligatures);
     return 1;
 }
@@ -334,7 +348,8 @@ frame_begin :: (background: u32) {
     if !R.frame_active() && !I.ensure_render_input() return;
     _ := N.configure_chrome(background);
     R.set_focus(N.window_focus() != 0);
-    if !R.frame_begin(background, N.background_opacity()) _ := N.set_error(R.error_message().c_string());
+    if !R.frame_begin(background, N.background_opacity())
+        _ := N.set_error(R.error_message().c_string());
 }
 frame_end :: () {
     if R.frame_active() {
@@ -458,7 +473,7 @@ clipboard_set :: (bytes: [*]const u8, count: s32) -> s32 {
 pty_destroy :: (id: s32, render_context: ?s32 = null) -> s32 {
     if N.pty_destroy(id) == 0 return 0;
     if #pattern ?pane = render_context R.forget_context(pane);
-    else                                R.forget_context(id);
+    else                               R.forget_context(id);
     return 1;
 }
 
