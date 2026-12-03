@@ -500,7 +500,31 @@ lazygit_exit_test :: () {
     feed(&t, "\x1b[s\x1b[H\x1b[?1s\x1b[u");
     check(t.cursor_x == 11 && t.cursor_y == 2, "plain CSI s/u still saves and restores the cursor");
 }
+line_drawing_tests :: () {
+    t: Terminal;
+    init(&t, 12, 4, 0, 16#eeeeee, 16#111111);
+    defer release(&t);
+    // cfdisk/ncurses style: designate G0, draw, return to ASCII.
+    feed(&t, "\x1b(0lqk\x1b(Bx");
+    cell(&t, 0, 0, 16#250c);
+    cell(&t, 1, 0, 16#2500);
+    cell(&t, 2, 0, 16#2510);
+    cell(&t, 3, 0, 120);
+    // G1 designation selected with SO, deselected with SI.
+    feed(&t, "\r\n\x1b)0x\x0ex\x0fx");
+    cell(&t, 0, 1, 120);
+    cell(&t, 1, 1, 16#2502);
+    cell(&t, 2, 1, 120);
+    // DECSC/DECRC carry the designation; a split sequence still applies.
+    feed(&t, "\r\n\x1b(0\x1b7\x1b(Bj\x1b8j\x1b(");
+    feed(&t, "Bm");
+    cell(&t, 0, 2, 16#2518);
+    cell(&t, 1, 2, 109);
+    feed(&t, "\x1b(0\x1bcq");
+    cell(&t, 0, 0, 113);
+}
 main :: () {
+    line_drawing_tests();
     lazygit_exit_test();
     emoji_tests();
     theme_tests();

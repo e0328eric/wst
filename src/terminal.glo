@@ -18,6 +18,8 @@ ESCAPE_INTERMEDIATE :: 7;
 APC_SELECTOR :: 8;
 APC_GRAPHICS :: 9;
 APC_GRAPHICS_ESC :: 10;
+DESIGNATE_G0 :: 11;
+DESIGNATE_G1 :: 12;
 
 #public {
 
@@ -83,6 +85,13 @@ Terminal :: struct {
     saved_bg: u32;
     saved_attributes: u32;
     saved_underline_color: u32 = Colors.UNDERLINE_DEFAULT;
+    // DEC Special Graphics (line drawing) designated to G0/G1, and SO (G1 in GL).
+    charset_g0: bool;
+    charset_g1: bool;
+    shift_out: bool;
+    saved_charset_g0: bool;
+    saved_charset_g1: bool;
+    saved_shift_out: bool;
     primary_x: s32;
     primary_y: s32;
     primary_fg: u32;
@@ -573,6 +582,9 @@ term_save :: (t: *Terminal) {
     t.saved_bg = t.bg;
     t.saved_attributes = t.attributes;
     t.saved_underline_color = t.underline_color;
+    t.saved_charset_g0 = t.charset_g0;
+    t.saved_charset_g1 = t.charset_g1;
+    t.saved_shift_out = t.shift_out;
 }
 term_restore :: (t: *Terminal) {
     term_move(t, t.saved_x, t.saved_y);
@@ -580,6 +592,47 @@ term_restore :: (t: *Terminal) {
     t.bg = t.saved_bg;
     t.attributes = t.saved_attributes;
     t.underline_color = t.saved_underline_color;
+    t.charset_g0 = t.saved_charset_g0;
+    t.charset_g1 = t.saved_charset_g1;
+    t.shift_out = t.saved_shift_out;
+}
+/// Map a printable ASCII byte through the DEC Special Graphics set.
+term_dec_graphics :: (b: u8) -> u32 {
+    if b == {
+    case #char "_"; return 16#a0;
+    case #char "`"; return 16#25c6;
+    case #char "a"; return 16#2592;
+    case #char "b"; return 16#2409;
+    case #char "c"; return 16#240c;
+    case #char "d"; return 16#240d;
+    case #char "e"; return 16#240a;
+    case #char "f"; return 16#b0;
+    case #char "g"; return 16#b1;
+    case #char "h"; return 16#2424;
+    case #char "i"; return 16#240b;
+    case #char "j"; return 16#2518;
+    case #char "k"; return 16#2510;
+    case #char "l"; return 16#250c;
+    case #char "m"; return 16#2514;
+    case #char "n"; return 16#253c;
+    case #char "o"; return 16#23ba;
+    case #char "p"; return 16#23bb;
+    case #char "q"; return 16#2500;
+    case #char "r"; return 16#23bc;
+    case #char "s"; return 16#23bd;
+    case #char "t"; return 16#251c;
+    case #char "u"; return 16#2524;
+    case #char "v"; return 16#2534;
+    case #char "w"; return 16#252c;
+    case #char "x"; return 16#2502;
+    case #char "y"; return 16#2264;
+    case #char "z"; return 16#2265;
+    case #char "{"; return 16#3c0;
+    case #char "|"; return 16#2260;
+    case #char "}"; return 16#a3;
+    case #char "~"; return 16#b7;
+    else; return cast(u32) b;
+    }
 }
 term_width :: (u: u32) -> s32 {
     if u < 128 return 1; // The VT parser has already consumed ASCII controls.
@@ -1029,6 +1082,9 @@ term_reset :: (t: *Terminal) {
     t.mouse_tracking = 0;
     t.mouse_sgr = false;
     t.alternate_scroll = true;
+    t.charset_g0 = false;
+    t.charset_g1 = false;
+    t.shift_out = false;
     term_move(t, 0, 0);
     term_clear(t, 0, t.rows * t.cols - 1);
     term_save(t);
@@ -1155,11 +1211,21 @@ term_byte :: (t: *Terminal, b: u8) {
             term_newline(t);
         case 13;
             term_move(t, 0, t.cursor_y);
+        case 14;
+            t.shift_out = true;
+        case 15;
+            t.shift_out = false;
         }
         return;
     }
     if #partial t.state == {
     case ESCAPE_INTERMEDIATE;
+        t.state = GROUND;
+        return;
+    case DESIGNATE_G0, DESIGNATE_G1;
+        // Only "0" selects line drawing; every other final selects a text set.
+        if t.state == DESIGNATE_G0 t.charset_g0 = b == #char "0";
+        else                       t.charset_g1 = b == #char "0";
         t.state = GROUND;
         return;
     case ESCAPE;
@@ -1178,7 +1244,11 @@ term_byte :: (t: *Terminal, b: u8) {
             t.state = APC_SELECTOR;
         case #char "P", #char "^";
             t.state = IGNORE_STRING;
-        case #char "(", #char ")", #char "*", #char "+", #char "#", #char "%";
+        case #char "(";
+            t.state = DESIGNATE_G0;
+        case #char ")";
+            t.state = DESIGNATE_G1;
+        case #char "*", #char "+", #char "#", #char "%";
             t.state = ESCAPE_INTERMEDIATE;
         case #char "7";
             term_save(t);
@@ -1236,7 +1306,9 @@ term_byte :: (t: *Terminal, b: u8) {
     }
     if #pattern b == {
     case 0..=127;
-        term_print(t, cast(u32) b);
+        graphics := ifx t.shift_out t.charset_g1 else t.charset_g0;
+        if graphics term_print(t, term_dec_graphics(b));
+        else        term_print(t, cast(u32) b);
     case 194..=223;
         t.utf_value = cast(u32)(b & 31);
         t.utf_remaining = 1;
