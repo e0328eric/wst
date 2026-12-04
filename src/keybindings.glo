@@ -6,7 +6,7 @@
 binding_last_error_storage: [1024]u8;
 binding_last_error_count: ssize;
 
-#public {
+#enable(public);
 
 Action :: enum {
     None;
@@ -247,7 +247,7 @@ validate :: (table: *const Bindings) -> bool {
     return true;
 }
 
-}
+#disable(public);
 
 default_add :: (table: *Bindings, key: s32, mods: s32, action: Action) {
     table.items[table.count] = .{ key, mods, cast(s32) action };

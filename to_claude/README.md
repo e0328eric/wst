@@ -41,8 +41,8 @@ main :: () -> s32 {
 ```glo
 #import "Format";
 #import "Io";
-
-#public bump :: (n: s32) -> s32 {
+#enable(public);
+bump :: (n: s32) -> s32 {
     print("input={}\n", n);
     return n + 2;
 }

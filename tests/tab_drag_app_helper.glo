@@ -23,5 +23,7 @@ test_bindings :: () -> str {
     add_current_linker_arg("gdi32.lib");
 }
 
-#public Tab_Point :: #fn_ptr(width: s32, dpi: s32, count: s32, index: s32, x: *s32, y: *s32) -> s32 #c_call;
-#public run :: (tab_point: Tab_Point) -> s32 #foreign helper "wst_tab_drag_app_test";
+#enable(public);
+
+Tab_Point :: #fn_ptr(width: s32, dpi: s32, count: s32, index: s32, x: *s32, y: *s32) -> s32 #c_call;
+run :: (tab_point: Tab_Point) -> s32 #foreign helper "wst_tab_drag_app_test";

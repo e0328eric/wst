@@ -19,7 +19,8 @@ bindings :: () -> str {
     add_current_linker_arg("user32.lib");
     add_current_linker_arg("kernel32.lib");
 }
-#public {
+
+#enable(public);
 
 start :: () -> s32 #foreign helper "chrome_app_start";
 close :: () #foreign helper "chrome_app_close";
@@ -33,5 +34,3 @@ wheel :: (x: s32, y: s32, delta: s32) -> s32 #foreign helper "chrome_app_wheel";
 zoomed :: (expected: s32) -> s32 #foreign helper "chrome_app_zoomed";
 private_desktop :: () -> s32 #foreign helper "chrome_app_private_desktop";
 closed :: () -> s32 #foreign helper "chrome_app_closed";
-
-}

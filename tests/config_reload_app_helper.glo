@@ -21,8 +21,7 @@ test_bindings :: () -> str {
     add_current_linker_arg("user32.lib");
     add_current_linker_arg("kernel32.lib");
 }
-#public {
+
+#enable(public);
 
 run :: () -> s32 #foreign helper "config_reload_app_test";
-
-}

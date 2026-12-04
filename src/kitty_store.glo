@@ -8,7 +8,9 @@ MAX_PLACEMENTS :: 1024;
 MAX_STORAGE :: 96 * 1024 * 1024;
 MAX_EXTENT :: 16777216;
 
-#public Controls :: struct {
+#enable(public);
+
+Controls :: struct {
     action: u8 = #char "t";
     quiet: s64;
     feature: u8;
@@ -39,7 +41,7 @@ MAX_EXTENT :: 16777216;
     continuation: bool = true;
     has_quiet: bool;
 }
-#public Image :: struct {
+Image :: struct {
     pixels: [..]u8;
     width: s32;
     height: s32;
@@ -48,7 +50,7 @@ MAX_EXTENT :: 16777216;
     token: u64;
     refs: s32;
 }
-#public Placement :: struct {
+Placement :: struct {
     image: ssize;
     id: u32;
     x: s32;
@@ -67,11 +69,14 @@ MAX_EXTENT :: 16777216;
     first: s32;
     end: s32 = MAX_EXTENT;
 }
-#public Screen :: struct {
+Screen :: struct {
     images: [..]Image;
     places: [..]Placement;
     bytes: ssize;
 }
+
+#disable(public);
+
 Rect :: struct {
     dx: s32;
     dy: s32;
@@ -82,7 +87,7 @@ Rect :: struct {
 }
 generation: u64;
 
-#public {
+#enable(public);
 
 Store :: struct {
     screens: [2]Screen;
@@ -299,7 +304,7 @@ command :: (
     cancel(s);
 }
 
-}
+#disable(public);
 
 // Commit a replacement only after both the image and its requested placement
 // are valid. A failed upload leaves the previous pixels and placements intact.

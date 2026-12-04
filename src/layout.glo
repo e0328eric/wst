@@ -118,7 +118,7 @@ compute_logical :: (width: s32, height: s32, padding: s32, result: *Layout) -> b
     return true;
 }
 
-#public {
+#enable(public);
 
 Layout :: struct #c_call {
     viewport_x: f32;
@@ -159,6 +159,4 @@ compute :: (width: s32, height: s32, padding: s32, scale: f32 = 1.0) -> Layout {
     result.scrollbar_width *= dpi_scale;
     result.scrollbar_height *= dpi_scale;
     return result;
-}
-
 }

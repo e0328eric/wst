@@ -23,7 +23,7 @@ H :: #import "launch.glo";
 reload_error_storage: [4096]u8;
 reload_error_count: ssize;
 
-#public {
+#enable(public);
 
 State :: struct {
     // The file baseline is independent of CLI overrides and temporary zoom.
@@ -352,7 +352,7 @@ reload_keybindings :: (path: str, active: *C.Config) -> bool {
     return true;
 }
 
-}
+#disable(public);
 
 preserve_default_profile :: (
     candidate: *const C.Config,

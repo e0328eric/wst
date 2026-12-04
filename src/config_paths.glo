@@ -3,7 +3,7 @@ Directories :: #import "File_System/Directory_Paths";
 Paths :: #import "File_System/Path";
 Metadata :: #import "File_System/Metadata";
 
-#public {
+#enable(public);
 
 /// Returns the roaming user configuration path without creating it.
 /// The caller owns the returned string and must free it.
@@ -24,6 +24,4 @@ select_path :: (explicit_path: str = "") -> str {
     if Metadata.is_regular_file("config.lua").unwrap_or(false)
         return "config.lua".clone();
     return user_path();
-}
-
 }

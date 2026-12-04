@@ -11,10 +11,16 @@ Guid :: struct #c_call {
     c: u16;
     d: [8]u8;
 }
-#public Script :: struct #c_call {
+
+#enable(public);
+
+Script :: struct #c_call {
     index: u16;
     shapes: s32;
 }
+
+#disable(public);
+
 Ref :: #fn_ptr(object: usize) -> u32 #c_call;
 Query :: #fn_ptr(object: usize, id: *const Guid, result: *usize) -> s32 #c_call;
 Create :: #fn_ptr(object: usize, result: *usize) -> s32 #c_call;
@@ -205,7 +211,7 @@ sink_substitution :: (object: usize, position: u32, length: u32, value: usize) -
     return 0;
 }
 
-#public {
+#enable(public);
 
 Offset :: struct #c_call {
     advance: f32;
@@ -406,6 +412,4 @@ shape :: (shaper: *Shaper, text: str, em_size: f32, result: *Run) -> bool {
         }
     }
     return true;
-}
-
 }

@@ -1,6 +1,7 @@
 //! Stable terminal-facing records shared by the Gui adapter and shell bridge.
 Colors :: #import "colors.glo";
-#public {
+
+#enable(public);
 
 Gui_Failure :: 12;
 // Raw pointer event ahead of the kinds derived from it: a, b are physical
@@ -39,6 +40,4 @@ File_Stamp :: struct #c_call {
     modified: u64;
     size: u64;
     identity: u64;
-}
-
 }

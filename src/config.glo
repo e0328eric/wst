@@ -55,20 +55,22 @@ LUA_TABLE :: 5;
 config_error_storage: [4096]u8;
 config_error_count: ssize;
 
+#enable(public);
+
 // Shell names the configuration accepts. Windows launches its console
 // shells through ConPTY; Linux launches POSIX shells on a pseudo-terminal,
 // where "default" is the user's login shell from $SHELL.
 #if OUT.os == .Windows {
-    #public DEFAULT_SHELL :: "powershell";
-    #public DEFAULT_FONT_FAMILY :: "Cascadia Mono";
-    #public SHELL_CHOICES :: "'powershell', 'cmd', or 'nushell'";
+    DEFAULT_SHELL :: "powershell";
+    DEFAULT_FONT_FAMILY :: "Cascadia Mono";
+    SHELL_CHOICES :: "'powershell', 'cmd', or 'nushell'";
 } else {
-    #public DEFAULT_SHELL :: "default";
+    DEFAULT_SHELL :: "default";
     // fontconfig resolves the generic family to the system's monospace font.
-    #public DEFAULT_FONT_FAMILY :: "monospace";
-    #public SHELL_CHOICES :: "'default', 'bash', 'zsh', 'fish', 'nushell', or 'sh'";
+    DEFAULT_FONT_FAMILY :: "monospace";
+    SHELL_CHOICES :: "'default', 'bash', 'zsh', 'fish', 'nushell', or 'sh'";
 }
-#public valid_shell :: (name: str) -> bool {
+valid_shell :: (name: str) -> bool {
     #if OUT.os == .Windows {
         return name == "powershell" || name == "cmd" || name == "nushell";
     } else {
@@ -76,8 +78,6 @@ config_error_count: ssize;
             name == "nushell" || name == "sh";
     }
 }
-
-#public {
 
 /// Borrowed diagnostic storage, valid until the next load. It survives temporary
 /// arena resets and closing the Lua state; callers must not free it.
@@ -230,7 +230,7 @@ load :: (path: str, cfg: *Config) -> bool {
     return config_failure("wst: could not create Lua state");
 }
 
-}
+#disable(public);
 
 release_profile :: (profile: *Profile) {
     profile.id.free();

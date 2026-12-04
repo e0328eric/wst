@@ -3,7 +3,7 @@
 //! the renderer's per-cell Unicode path, and programming ligatures stay off.
 #import "Math/Core";
 
-#public {
+#enable(public);
 
 Offset :: struct #c_call {
     advance: f32;
@@ -65,6 +65,4 @@ free_run :: (run: *Run) {
 shape :: (shaper: *Shaper, text: str, em_size: f32, result: *Run) -> bool {
     clear_run(result);
     return false;
-}
-
 }

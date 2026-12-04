@@ -37,8 +37,10 @@ prepare_at :: (root: str) -> str {
     return "";
 }
 
+#enable(public);
+
 /// The caller owns the DLL path. An empty path selects the system ConPTY.
-#public dll_path :: () -> str {
+dll_path :: () -> str {
     #pattern ?cache := get_cache_dir() else {
         return "";
     }

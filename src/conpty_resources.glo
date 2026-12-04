@@ -16,5 +16,7 @@ read_asset :: (name: str) -> str {
     return "";
 }
 
-#public DLL_BYTES :: #comptime read_asset("conpty.dll");
-#public HOST_BYTES :: #comptime read_asset("OpenConsole.exe");
+#enable(public);
+
+DLL_BYTES :: #comptime read_asset("conpty.dll");
+HOST_BYTES :: #comptime read_asset("OpenConsole.exe");

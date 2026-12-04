@@ -20,13 +20,17 @@ Config_Paths :: #import "config_paths.glo";
     pty_close, pty_create, pty_create_at, pty_select, pty_selected
 };
 
-#public Window_Context :: struct {
+#enable(public);
+
+Window_Context :: struct {
     window: G.Window;
     discrete_gpu: bool;
     input: I.Window_State;
     renderer: R.Window_State;
     native: N.Window_Context = N.Empty_Window_Context;
 }
+
+#disable(public);
 
 default_window: Window_Context;
 selected_window: ?*Window_Context;
@@ -37,10 +41,12 @@ state :: () -> *Window_Context #inline,always {
     return &default_window;
 }
 
+#enable(public);
+
 /// Switch all frontend state together between completed frames. Keep each
 /// context at a stable address until its window is closed. An empty context
 /// is ready for open(), and null restores the default context.
-#public select_window :: (value: ?*Window_Context) -> bool {
+select_window :: (value: ?*Window_Context) -> bool {
     target := &default_window;
     if #pattern ?selected = value                               target = selected;
     if target.window.id != 0 && !G.select_window(target.window) return false;
@@ -57,7 +63,7 @@ state :: () -> *Window_Context #inline,always {
     return true;
 }
 
-#public open :: (
+open :: (
     family: cstr,
     size: s32,
     cols: s32,
@@ -73,6 +79,8 @@ state :: () -> *Window_Context #inline,always {
         return N.set_error("Window opacity must be a finite number from 0.1 to 1.0");
     return open_window(family, size, cols, rows, padding, hidden, opacity, discrete_gpu, null);
 }
+
+#disable(public);
 
 open_window :: (
     family: cstr,
@@ -144,7 +152,9 @@ open_window :: (
     return 1;
 }
 
-#public close_surface :: () {
+#enable(public);
+
+close_surface :: () {
     live := state();
     R.close();
     I.close();
@@ -153,8 +163,6 @@ open_window :: (
     empty: G.Window;
     live.window = empty;
 }
-
-#public {
 
 // Keep the shell processes and their pipe handles alive across a device loss.
 recover_window :: () -> s32 {
@@ -483,7 +491,7 @@ config_path :: () -> cstr {
     return config_path_storage.c_string();
 }
 
-}
+#disable(public);
 
 valid_geometry :: (cols: s32, rows: s32, padding: s32) -> bool {
     return cols >= 0 && cols <= 512 && rows >= 0 && rows <= 256 && padding >= 0 && padding <= 100;

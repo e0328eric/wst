@@ -13,12 +13,14 @@ N :: #import "native.glo";
     Event, Key_Binding, Divider_Hit
 };
 
-#public Text_Prediction :: struct {
+#enable(public);
+
+Text_Prediction :: struct {
     codepoint: u32;
     alternate: u32;
     suppress: bool;
 }
-#public Window_State :: struct {
+Window_State :: struct {
     window: G.Window;
     events: [..]T.Event;
     event_head: ssize;
@@ -42,19 +44,26 @@ N :: #import "native.glo";
     prediction_head: ssize;
     last_error: str = "";
 }
+
+#disable(public);
+
 default_state: Window_State;
 selected_state: ?*Window_State;
 
-#public select_state :: (value: ?*Window_State) {
+#enable(public);
+
+select_state :: (value: ?*Window_State) {
     selected_state = value;
 }
+
+#disable(public);
 
 state :: () -> *Window_State #inline,always {
     if #pattern ?selected = selected_state return selected;
     return &default_state;
 }
 
-#public {
+#enable(public);
 
 bind_window :: (value: G.Window) {
     close();
@@ -338,7 +347,7 @@ feed_event :: (event: G.Input_Event) {
     }
 }
 
-}
+#disable(public);
 
 invalid :: (message: str) -> s32 {
     state().last_error = message;

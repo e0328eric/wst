@@ -1,6 +1,7 @@
 //! Terminal view controls, independent of Win32 handles and rendering.
 //! Modifiers follow input.glo: Shift=1, Ctrl=2, Alt=4.
-#public {
+
+#enable(public);
 
 Scroll_State :: struct {
     // Fractions of a line and zoom notch are kept independently.
@@ -51,7 +52,7 @@ wheel_notches :: (state: *Scroll_State, delta: s32) -> s32 {
     return bounded(total / 120, -10000, 10000);
 }
 
-}
+#disable(public);
 
 bounded :: (value: s64, low: s32, high: s32) -> s32 {
     if value < cast(s64) low  return low;

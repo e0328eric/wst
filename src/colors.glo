@@ -1,5 +1,6 @@
 //! Shared ANSI palette defaults and the fixed xterm 256-color extension.
-#public {
+
+#enable(public);
 
 // Underline colors can follow the glyph's foreground or a configurable palette entry.
 UNDERLINE_DEFAULT: u32 :: 16#ffffffff;
@@ -48,6 +49,4 @@ indexed :: (palette: *const [16]u32, index: s32) -> u32 {
     if g > 0 green = 55 + g * 40;
     if b > 0 blue = 55 + b * 40;
     return cast(u32)(red * 65536 + green * 256 + blue);
-}
-
 }

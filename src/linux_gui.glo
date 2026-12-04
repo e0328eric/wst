@@ -10,18 +10,20 @@ P :: #import "linux_pty.glo";
 
 scene :: #library,system "glosso_scene_runtime";
 
-#public Rect :: struct #c_call {
+#enable(public);
+
+Rect :: struct #c_call {
     left: s32;
     top: s32;
     right: s32;
     bottom: s32;
 }
-#public Point :: struct #c_call {
+Point :: struct #c_call {
     x: s32;
     y: s32;
 }
 /// Restorable window state across a graphics-device recovery.
-#public Window_Placement :: struct #c_call {
+Window_Placement :: struct #c_call {
     x: s32;
     y: s32;
     width: s32;
@@ -31,10 +33,18 @@ scene :: #library,system "glosso_scene_runtime";
     position_known: bool;
 }
 
+#disable(public);
+
 // Gui's Linux backend and the GLFW library it links.
 platform_window :: () -> usize #foreign scene "platform_window";
 platform_content_scale :: () -> f32 #foreign scene "platform_content_scale";
-#public window_close_requested :: () -> bool #foreign scene "platform_close_requested";
+
+#enable(public);
+
+window_close_requested :: () -> bool #foreign scene "platform_close_requested";
+
+#disable(public);
+
 glfwGetPlatform :: () -> s32 #foreign scene "glfwGetPlatform";
 glfwGetWindowAttrib :: (window: usize, attribute: s32) -> s32 #foreign scene "glfwGetWindowAttrib";
 glfwShowWindow :: (window: usize) #foreign scene "glfwShowWindow";
@@ -75,8 +85,9 @@ GLFW_PLATFORM_WAYLAND :: 16#60003;
 GLFW_TRANSPARENT_FRAMEBUFFER :: 16#2000a;
 DOUBLE_CLICK_MS :: 500;
 
-#public Window_Context :: struct {
-    #private {
+#enable(public);
+
+Window_Context :: struct {
 
     window: usize;
     // Standard cursors belong to GLFW, which Gui terminates with its window.
@@ -88,10 +99,10 @@ DOUBLE_CLICK_MS :: 500;
     opacity_whole_window: bool;
     drag_tick: u64;
     drag_point: Point;
-
-    }
 }
-#public Empty_Window_Context :: Window_Context.{};
+Empty_Window_Context :: Window_Context.{};
+
+#disable(public);
 
 default_window_context: Window_Context;
 active_window_context: ?*Window_Context;
@@ -136,7 +147,7 @@ set_cursor :: (shape: s32) {
     state.cursor = shape;
 }
 
-#public {
+#enable(public);
 
 /// The context must stay at a stable address until its window is unbound.
 select_window :: (value: ?*Window_Context) {
@@ -474,7 +485,7 @@ numpad_key :: (scancode: u32) -> s32 {
     return 0;
 }
 
-}
+#disable(public);
 
 round_up :: (value: f32) -> s32 {
     result := cast(s32) value;

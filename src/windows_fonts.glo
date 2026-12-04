@@ -232,7 +232,7 @@ sfnt_copy :: (source: [*]const u8, bytes: u64, index: u32, result: *Font_Data) -
     return 1;
 }
 
-#public {
+#enable(public);
 
 Font_Data :: struct {
     data: [*]u8;
@@ -468,6 +468,4 @@ native_bmp :: (source: str, destination: str) -> s32 {
             cast(s32)(16#80070000 | (last_error() & 16#ffff))
         );
     return 1;
-}
-
 }

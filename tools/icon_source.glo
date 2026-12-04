@@ -360,7 +360,7 @@ render :: (scene: *const Scene, size: ssize) -> Image {
     return image;
 }
 
-#public {
+#enable(public);
 
 generate :: (source: str, output_directory: str) -> bool {
     text: str;
@@ -420,7 +420,7 @@ generate :: (source: str, output_directory: str) -> bool {
     return true;
 }
 
-}
+#disable(public);
 
 absolute_value :: (value: f32) -> f32 {
     if value < 0 return -value;

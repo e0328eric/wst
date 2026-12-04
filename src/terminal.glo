@@ -21,7 +21,7 @@ APC_GRAPHICS_ESC :: 10;
 DESIGNATE_G0 :: 11;
 DESIGNATE_G1 :: 12;
 
-#public {
+#enable(public);
 
 // Color origin is retained independently of RGB values. Applications may use
 // the same RGB as a configured default explicitly; those colors stay explicit.
@@ -423,7 +423,7 @@ feed :: (t: *Terminal, text: str) {
     }
 }
 
-}
+#disable(public);
 
 term_clamp :: (value: s32, lo: s32, hi: s32) -> s32 {
     if value < lo return lo;

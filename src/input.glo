@@ -3,7 +3,7 @@
 #import "Format";
 #import "String_Builder";
 
-#public {
+#enable(public);
 
 // Windows virtual keys; mods: Shift=1, Ctrl=2, Alt=4.
 key_sequence :: (key: s32, mods: s32, application: bool) -> str {
@@ -82,6 +82,4 @@ paste :: (text: str, bracketed: bool) -> str {
     }
     if bracketed builder.write_string("\x1b[201~");
     return builder.into_temporary_string();
-}
-
 }

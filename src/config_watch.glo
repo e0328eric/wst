@@ -2,7 +2,7 @@
 P :: #import "platform.glo";
 #import "Strings/Utf8";
 
-#public {
+#enable(public);
 
 Watch :: struct {
     path: str;
@@ -83,6 +83,4 @@ close :: (watch: *Watch) {
     watch.path.free();
     empty: Watch;
     watch.* = empty;
-}
-
 }

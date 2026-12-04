@@ -16,10 +16,9 @@ source :: () -> str {
     }
 }
 #insert #comptime source();
-#public {
+
+#enable(public);
 
 key :: (window: usize, key: s32, mods: s32) -> s32 #foreign native "gui_input_test_key";
 unicode :: (window: usize, cp: u32) -> s32 #foreign native "gui_input_test_unicode";
 pointer :: (window: usize, kind: s32, x: s32, y: s32) -> s32 #foreign native "gui_input_test_pointer";
-
-}

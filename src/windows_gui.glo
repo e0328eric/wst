@@ -15,17 +15,20 @@ dwmapi :: #library,system "dwmapi";
 comctl32 :: #library,system "comctl32";
 
 Handle :: usize;
-#public Rect :: struct #c_call {
+
+#enable(public);
+
+Rect :: struct #c_call {
     left: s32;
     top: s32;
     right: s32;
     bottom: s32;
 }
-#public Point :: struct #c_call {
+Point :: struct #c_call {
     x: s32;
     y: s32;
 }
-#public Window_Placement :: struct #c_call {
+Window_Placement :: struct #c_call {
     length: u32;
     flags: u32;
     show_command: u32;
@@ -33,6 +36,9 @@ Handle :: usize;
     maximized: Point;
     normal: Rect;
 }
+
+#disable(public);
+
 Call_Message :: struct #c_call {
     parameter: ssize;
     detail: usize;
@@ -67,7 +73,13 @@ Subclass :: #fn_ptr(
 // Gui currently exposes an opaque token. Keep the dependency on its pinned
 // Windows backend accessor here until std.Gui offers a public native handle.
 platform_window :: () -> Handle #foreign scene "platform_window";
-#public window_close_requested :: () -> bool #foreign scene "platform_close_requested";
+
+#enable(public);
+
+window_close_requested :: () -> bool #foreign scene "platform_close_requested";
+
+#disable(public);
+
 SetLastError :: (code: u32) #foreign kernel32 "SetLastError";
 GetCurrentThreadId :: () -> u32 #foreign kernel32 "GetCurrentThreadId";
 GetConsoleWindow :: () -> Handle #foreign kernel32 "GetConsoleWindow";
@@ -137,8 +149,10 @@ Release_Queue :: struct {
     tail: u32;
     overflow: bool;
 }
-#public Window_Context :: struct {
-    #private {
+
+#enable(public);
+
+Window_Context :: struct {
 
     observed_window: Handle;
     next: ?*Window_Context;
@@ -151,10 +165,10 @@ Release_Queue :: struct {
     opacity_value: f32 = 1;
     drag_tick: u64;
     drag_point: Point;
-
-    }
 }
-#public Empty_Window_Context :: Window_Context.{};
+Empty_Window_Context :: Window_Context.{};
+
+#disable(public);
 
 default_window_context: Window_Context;
 active_window_context: ?*Window_Context;
@@ -291,7 +305,7 @@ reset_opacity :: (state: *Window_Context) {
     state.opacity_value = 1;
 }
 
-#public {
+#enable(public);
 
 /// The context must stay at a stable address until its window is unbound.
 select_window :: (value: ?*Window_Context) {
@@ -744,6 +758,4 @@ key_text :: (key: s32, scancode: s32, mods: s32, output: [*]u32, capacity: s32) 
         i += 1;
     }
     return written;
-}
-
 }

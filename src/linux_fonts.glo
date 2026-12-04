@@ -406,7 +406,7 @@ open_face :: (family: str, bold: bool, matched_family: *bool) -> ?*Face {
     return null;
 }
 
-#public {
+#enable(public);
 
 Font_Data :: struct {
     data: [*]u8;
@@ -584,6 +584,4 @@ native_bmp :: (source: str, destination: str) -> s32 {
     case .Err(error);
         return failed("Decoding screenshot");
     }
-}
-
 }

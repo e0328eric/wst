@@ -1,7 +1,7 @@
 //! Tabs and binary split trees. Pane ids refer to independently owned runtimes.
 //! This model owns no memory, operating-system handles, or terminal buffers.
 
-#public {
+#enable(public);
 
 Max_Tabs :: 16;
 Max_Panes :: 32;
@@ -410,7 +410,7 @@ focus_direction :: (w: *Workspace, rects: *const [32]Rect, dx: s32, dy: s32) -> 
     return focus_pane(w, best);
 }
 
-}
+#disable(public);
 
 insert_tab :: (w: *Workspace, position: s32, tab: *const Tab) {
     i := w.count;

@@ -94,13 +94,17 @@ open :: () -> bool {
     return face != 0;
 }
 
-#public close :: () {
+#enable(public);
+
+close :: () {
     F.native_release_face(face);
     F.native_release_face(factory);
     face = 0;
     factory = 0;
     attempted = false;
 }
+
+#disable(public);
 
 Target :: struct {
     width: s32;
@@ -194,9 +198,11 @@ layers :: (run: *Glyph_Run, x: f32, y: f32, bounds: *Rect, target: ?*Target) -> 
     return has_ink;
 }
 
+#enable(public);
+
 /// Writes width * height tightly packed straight RGBA pixels. False asks the
 /// caller to use the normal font path (including when a glyph has no palette).
-#public rasterize :: (cp: u32, width: s32, height: s32, foreground: u32, rgba: [*]u8) -> bool {
+rasterize :: (cp: u32, width: s32, height: s32, foreground: u32, rgba: [*]u8) -> bool {
     if width <= 0 || height <= 0 || width > 1024 || height > 1024 || !open() return false;
     index := F.native_glyph_index(face, cp);
     if index == 0 return false;

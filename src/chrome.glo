@@ -6,7 +6,7 @@ U :: #import "sessions.glo";
 #import "Format";
 #import "Strings/Utf8";
 
-#public {
+#enable(public);
 
 Rect :: struct {
     x: s32;
@@ -532,7 +532,7 @@ draw_menu :: (
     }
 }
 
-}
+#disable(public);
 
 friendly :: (caption: str) -> str {
     if caption == "powershell" return "PowerShell";

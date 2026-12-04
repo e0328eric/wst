@@ -1,7 +1,7 @@
 //! Scrollback scrollbar geometry. Offsets are rows above the live viewport.
 //! The caller performs horizontal hit testing before page_direction/offset_at.
 
-#public {
+#enable(public);
 
 Scrollbar :: struct #c_call {
     x: s32;
@@ -59,7 +59,7 @@ page_direction :: (bar: Scrollbar, pointer_y: s32) -> s32 {
     return 0;
 }
 
-}
+#disable(public);
 
 nonnegative :: (value: s32) -> s32 {
     if value < 0 return 0;

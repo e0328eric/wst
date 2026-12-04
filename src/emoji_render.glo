@@ -8,7 +8,9 @@ GN :: #import "Gui/Native";
     Color_Glyphs :: #import "linux_emoji.glo";
 }
 
-#public Glyph :: struct {
+#enable(public);
+
+Glyph :: struct {
     cp: u32;
     fg: u32;
     width: s32;
@@ -16,25 +18,34 @@ GN :: #import "Gui/Native";
     pixels: [..]u8;
     texture: G.Texture;
 }
-#public Window_State :: struct {
+Window_State :: struct {
     cache: [64]Glyph;
     next_slot: ssize;
 }
+
+#disable(public);
+
 default_state: Window_State;
 selected_state: ?*Window_State;
 
-#public select_state :: (value: ?*Window_State) {
+#enable(public);
+
+select_state :: (value: ?*Window_State) {
     selected_state = value;
 }
+
+#disable(public);
 
 state :: () -> *Window_State #inline,always {
     if #pattern ?selected = selected_state return selected;
     return &default_state;
 }
 
+#enable(public);
+
 // Inline images and emoji share Gui's texture slots. Cached glyph pixels
 // allow images to reclaim the slots even while a snapshot references a glyph.
-#public release_textures :: () -> bool {
+release_textures :: () -> bool {
     live := state();
     released := false;
     for i: 0..live.cache.count {
@@ -47,7 +58,7 @@ state :: () -> *Window_State #inline,always {
     return released;
 }
 
-#public clear :: () {
+clear :: () {
     live := state();
     _ := release_textures();
     live.next_slot = 0;
@@ -57,10 +68,12 @@ state :: () -> *Window_State #inline,always {
     }
 }
 
-#public close :: () {
+close :: () {
     clear();
     Color_Glyphs.close();
 }
+
+#disable(public);
 
 cached_glyph :: (cp: u32, fg: u32, w: s32, h: s32, slots: ssize) -> *Glyph {
     live := state();
@@ -113,7 +126,9 @@ draw_runs :: (glyph: *Glyph, x: s32, y: s32, scale: f32) {
     }
 }
 
-#public draw :: (
+#enable(public);
+
+draw :: (
     cp: u32,
     fg: u32,
     x: s32,

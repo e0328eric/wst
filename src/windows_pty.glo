@@ -574,7 +574,8 @@ prepare_session :: (
 runtime_only :: () #inline,always {
     _ := GetLastError();
 }
-#public {
+
+#enable(public);
 
 error :: () -> cstr #inline,never {
     runtime_only();
@@ -953,7 +954,7 @@ close_sessions :: () {
     }
 }
 
-}
+#disable(public);
 
 cstring_view :: (data: [*]const u8) -> cstr #magic "string_from_raw_parts";
 

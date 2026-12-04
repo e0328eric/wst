@@ -26,7 +26,7 @@ H :: #import "launch.glo";
     Launch
 };
 
-#public {
+#enable(public);
 
 Selection :: struct {
     active: bool;
@@ -249,7 +249,7 @@ reset_session :: (p: *Pane) {
     p.scroll_dragging = false;
 }
 
-}
+#disable(public);
 
 bound :: (n: s32, low: s32, high: s32) -> s32 {
     if n < low  return low;

@@ -17,10 +17,9 @@ test_bindings :: () -> str {
     }
 }
 #insert #comptime test_bindings();
-#public {
+
+#enable(public);
 
 init :: () -> s32 #foreign helper "profile_native_init";
 directory :: (which: s32) -> cstr #foreign helper "profile_native_directory";
 cleanup :: () #foreign helper "profile_native_cleanup";
-
-}

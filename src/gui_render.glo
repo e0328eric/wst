@@ -54,7 +54,9 @@ runtime_only :: () #inline,always {
     _ := GetLastError();
 }
 
-#public Command_Kind :: enum {
+#enable(public);
+
+Command_Kind :: enum {
     Rectangle;
     Glyph;
     Label;
@@ -64,7 +66,7 @@ runtime_only :: () #inline,always {
     Powerline;
     Color_Emoji;
 }
-#public Command :: struct {
+Command :: struct {
     kind: Command_Kind;
     x: s32;
     y: s32;
@@ -86,13 +88,13 @@ runtime_only :: () #inline,always {
 
 // Snapshots replay immutable GPU textures. The parser can release or replace
 // the source pixels as soon as the grid has been drawn.
-#public Image_Command :: struct {
+Image_Command :: struct {
     texture: G.Texture;
     destination: GN.Native_Rect;
     source: GN.Native_Rect;
     clip: GN.Native_Rect;
 }
-#public Image_Texture :: struct {
+Image_Texture :: struct {
     token: u64;
     texture: G.Texture;
     context_id: s32;
@@ -101,12 +103,14 @@ runtime_only :: () #inline,always {
 
 // Bounded, direct-mapped cache. Entries own their source and shaping buffers;
 // replay commands contain only glyph IDs and positions, never borrowed runs.
-#public Shape_Cache :: struct {
+Shape_Cache :: struct {
     text: str;
     bold: bool;
     valid: bool;
     run: S.Run;
 }
+
+#disable(public);
 
 default_state: Window_State;
 selected_state: ?*Window_State;
@@ -116,7 +120,7 @@ state :: () -> *Window_State #inline,always {
     return &default_state;
 }
 
-#public {
+#enable(public);
 
 Window_State :: struct {
     window: G.Window;
@@ -504,7 +508,7 @@ measure_ui :: (text: str) -> s32 {
     return positive_ceil(G.measure_text(live.current.ui_small, text) * live.current.scale);
 }
 
-}
+#disable(public);
 
 label_with_font :: (
     font: G.Font,
@@ -540,7 +544,7 @@ label_with_font :: (
     );
 }
 
-#public {
+#enable(public);
 
 cell :: (
     x: s32,
@@ -649,7 +653,7 @@ snapshot :: (path: str) -> s32 {
     return 0;
 }
 
-}
+#disable(public);
 
 positive :: (value: s32) -> s32 {
     if value < 0 return 0;

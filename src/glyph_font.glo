@@ -30,7 +30,7 @@ tag :: (p: [*]const u8, value: str) -> bool {
     return p[0] == value[0] && p[1] == value[1] && p[2] == value[2] && p[3] == value[3];
 }
 
-#public {
+#enable(public);
 
 GLYPH_BASE :: 16#f0000;
 
@@ -74,6 +74,4 @@ create :: (data: *const F.Font_Data, height: f32, scale: f32) -> G.Font {
     for i: 0..10 checksum += cast(u64) be32(mapping + 4 * i);
     put32(output + cmap + 4, cast(u32) checksum);
     return G.font_from_bytes(view(cast([*]const u8) output, size), height, scale);
-}
-
 }

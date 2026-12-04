@@ -5,7 +5,12 @@ Deflate :: #import "Archive/Deflate";
 #import "Memory/Raw";
 #import "Memory/Ownership";
 
-#public MAX_BYTES :: 64 * 1024 * 1024;
+#enable(public);
+
+MAX_BYTES :: 64 * 1024 * 1024;
+
+#disable(public);
+
 MAX_AXIS :: 16384; // std.Gui's maximum texture dimension
 
 base64_digit :: (b: u8) -> s32 {
@@ -17,9 +22,11 @@ base64_digit :: (b: u8) -> s32 {
     return -1;
 }
 
+#enable(public);
+
 /// Appends one chunk, accepting padded or unpadded final quanta. An invalid
 /// chunk leaves the logical contents of the transmission unchanged.
-#public base64 :: (src: str, dst: *[..]u8) -> bool {
+base64 :: (src: str, dst: *[..]u8) -> bool {
     if src.count > 4096 return false;
     n := src.count;
     while n > 0 && src[n - 1] == 61 n -= 1;
@@ -49,6 +56,8 @@ base64_digit :: (b: u8) -> s32 {
     }
     return true;
 }
+
+#disable(public);
 
 adler32 :: (bytes: []const u8) -> u32 {
     a: u32 = 1;
@@ -85,9 +94,11 @@ read_be32 :: (data: []const u8, offset: ssize) -> u32 {
     return value;
 }
 
+#enable(public);
+
 /// Decodes an assembled transfer. On success the caller owns the RGBA buffer
 /// and receives the actual image dimensions; failures preserve all outputs.
-#public decode :: (
+decode :: (
     data: []const u8,
     format: u32,
     width: u32,

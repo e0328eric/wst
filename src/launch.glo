@@ -5,7 +5,7 @@ C :: #import "config.glo";
     Config
 };
 
-#public {
+#enable(public);
 
 Launch :: struct {
     profile_id: str;
@@ -60,15 +60,17 @@ release :: (launch: *Launch) {
     launch.* = empty;
 }
 
-}
+#disable(public);
 
 command :: (shell: str, override: str) -> str {
     if override.count > 0 return override.clone();
     return shell_command(shell);
 }
 
+#enable(public);
+
 /// Owned command line that starts a configured shell name.
-#public shell_command :: (shell: str) -> str {
+shell_command :: (shell: str) -> str {
     #if OUT.os == .Windows {
         if shell == "cmd"     return "cmd.exe /d".clone();
         if shell == "nushell" return "nu.exe".clone();

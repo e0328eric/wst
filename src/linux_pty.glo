@@ -390,7 +390,7 @@ collect_fds :: () -> bool {
     return false;
 }
 
-#public {
+#enable(public);
 
 error :: () -> cstr #inline,never {
     runtime_only();
@@ -704,6 +704,6 @@ close_sessions :: () {
     selected = 0;
 }
 
-}
+#disable(public);
 
 cstring_view :: (data: [*]const u8) -> cstr #magic "string_from_raw_parts";

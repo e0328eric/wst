@@ -79,7 +79,7 @@ gnu_abi_source :: (directory: str) -> str {
 }
 #insert #comptime clay_library_source();
 
-#public {
+#enable(public);
 
 Clay_String :: struct #c_call {
     isStaticallyAllocated: bool;
@@ -586,5 +586,4 @@ Clay__ConfigureOpenElementPtr :: (config: ?[*]const Clay_ElementDeclaration) #fo
 
 Clay__CloseElement :: () #foreign clay_native "Clay__CloseElement";
 
-}
 // bindgen: 41 type declarations, 22 aliases, 2 callbacks, 76 constants, 0 macros, 12 functions, 1 skipped declaration parts/macros (libclang).
