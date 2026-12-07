@@ -180,7 +180,7 @@ set_zoom :: (cfg: *C.Config, size: s32) {
 }
 install_keybindings :: (cfg: *C.Config) -> bool {
     return P.set_keybindings(
-        cast([*]const P.Key_Binding) &cfg.keybindings.items,
+        cast,pun([*]const P.Key_Binding) &cfg.keybindings.items,
         cfg.keybindings.count
     ) != 0;
 }

@@ -309,7 +309,7 @@ spawn :: (session: *Pty_Session, command: str, directory: str, cols: s32, rows: 
         empty: [16]u64;
         _ := sigprocmask(2, &empty, 0);
         for number: cast(s32) 1..32 _ := signal(number, 0);
-        if has_cwd && chdir(cast([*]const u8) cwd) != 0 exit_now(126);
+        if has_cwd && chdir(cast,addr([*]const u8) cwd) != 0 exit_now(126);
         _ := execv(shell.data, cast([*]?[*]const u8) &argv);
         exit_now(127);
     }

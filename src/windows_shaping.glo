@@ -92,9 +92,9 @@ unknown_id: Guid = .{ 0, 0, 0, .[16#c0, 0, 0, 0, 0, 0, 0, 16#46] };
 // `T` is the method's procedure type; the cast is checked for each one
 // (a generic body uses only what its `where` promises).
 method :: (T: type, object: usize, index: ssize) -> T where Is_Procedure(T) {
-    table := cast([*]usize) object;
-    slots := cast([*]usize) table[0];
-    return cast(T) slots[index];
+    table := cast,addr([*]usize) object;
+    slots := cast,addr([*]usize) table[0];
+    return cast,addr(T) slots[index];
 }
 release :: (object: usize) {
     if object != 0 _ := method(Ref, object, 2)(object);
@@ -164,7 +164,7 @@ callback_ref :: (object: usize) -> u32 #c_call {
     return 1;
 }
 source_at :: (object: usize, position: u32, text: *usize, length: *u32) -> s32 #c_call {
-    source := cast(*Source) object;
+    source := cast,addr(*Source) object;
     text.* = 0;
     length.* = 0;
     if position < source.length {
@@ -174,7 +174,7 @@ source_at :: (object: usize, position: u32, text: *usize, length: *u32) -> s32 #
     return 0;
 }
 source_before :: (object: usize, position: u32, text: *usize, length: *u32) -> s32 #c_call {
-    source := cast(*Source) object;
+    source := cast,addr(*Source) object;
     text.* = 0;
     length.* = 0;
     if position > 0 && position <= source.length {
@@ -187,19 +187,19 @@ source_direction :: (object: usize) -> s32 #c_call {
     return 0;
 }
 source_locale :: (object: usize, position: u32, length: *u32, text: *usize) -> s32 #c_call {
-    source := cast(*Source) object;
+    source := cast,addr(*Source) object;
     length.* = source.length;
     text.* = 0;
     return 0;
 }
 source_substitution :: (object: usize, position: u32, length: *u32, value: *usize) -> s32 #c_call {
-    source := cast(*Source) object;
+    source := cast,addr(*Source) object;
     length.* = source.length;
     value.* = 0;
     return 0;
 }
 sink_script :: (object: usize, position: u32, length: u32, script: *const Script) -> s32 #c_call {
-    sink := cast(*Sink) object;
+    sink := cast,addr(*Sink) object;
     sink.script = script.*;
     sink.received = true;
     return 0;

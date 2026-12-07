@@ -247,9 +247,9 @@ init_pty_api :: () {
         _ := FreeLibrary(dll);
         return;
     }
-    create_pty = cast(Create_Pty) create;
-    resize_pty = cast(Resize_Pty) resize;
-    close_pty = cast(Close_Pty) close;
+    create_pty = cast,addr(Create_Pty) create;
+    resize_pty = cast,addr(Resize_Pty) resize;
+    close_pty = cast,addr(Close_Pty) close;
     side_by_side_pty = true;
 }
 
@@ -271,7 +271,7 @@ release :: (memory: usize) {
 }
 slot_table :: () -> [*]Pty_Slot {
     if overflow_slots == 0 return cast([*]Pty_Slot) &initial_slots;
-    return cast([*]Pty_Slot) overflow_slots;
+    return cast,addr([*]Pty_Slot) overflow_slots;
 }
 grow_slots :: () -> bool {
     if slot_capacity > 1073741823 {
@@ -293,8 +293,8 @@ grow_slots :: () -> bool {
 copy :: (destination: usize, source: usize, count: usize) {
     if count > 0
         _ := mem_copy_nonoverlapping(
-            cast(*void) destination,
-            cast(*const void) source,
+            cast,addr(*void) destination,
+            cast,addr(*const void) source,
             cast(ssize) count
         );
 }
@@ -389,7 +389,7 @@ ensure_space :: (queue: *Byte_Queue, additional: usize) -> bool {
     return true;
 }
 read_output :: (parameter: usize) -> u32 #c_call {
-    session := cast(*Pty_Session) parameter;
+    session := cast,addr(*Pty_Session) parameter;
     queue := &session.output_queue;
     buffer: [IO_CHUNK]u8;
     while session.stopping.load() == 0 {
@@ -413,7 +413,7 @@ read_output :: (parameter: usize) -> u32 #c_call {
     return 0;
 }
 write_input :: (parameter: usize) -> u32 #c_call {
-    session := cast(*Pty_Session) parameter;
+    session := cast,addr(*Pty_Session) parameter;
     queue := &session.input_queue;
     buffer: [IO_CHUNK]u8;
     while session.stopping.load() == 0 {
@@ -442,7 +442,7 @@ write_input :: (parameter: usize) -> u32 #c_call {
 }
 close_session :: (value: usize) {
     if value == 0 return;
-    session := cast(*Pty_Session) value;
+    session := cast,addr(*Pty_Session) value;
     session.stopping.store(1);
     if session.queues_ready {
         EnterCriticalSection(&session.output_queue.lock);
@@ -496,14 +496,14 @@ prepare_session :: (
     rows: s32
 ) -> bool {
     if line == 0 return false;
-    if (cast([*]u16) line)[0] == 0 {
+    if (cast,addr([*]u16) line)[0] == 0 {
         SetLastError(87);
         return false;
     }
     if cast(usize) directory.data != 0 && text_view(directory).count > 0 {
         cwd.* = expanded(directory);
         if cwd.* == 0 return false;
-        if (cast([*]u16) cwd.*)[0] == 0 {
+        if (cast,addr([*]u16) cwd.*)[0] == 0 {
             SetLastError(123);
             return false;
         }
@@ -620,7 +620,7 @@ wait :: (milliseconds: s32) {
             // The shared event wakes new output. Check every session first so
             // output left after a partial read still returns without waiting.
             for j: 0..slot_count if slots[j].active != 0 {
-                if WaitForSingleObject((cast(*Pty_Session) slots[j].active).ready, 0) == 0 return;
+                if WaitForSingleObject((cast,addr(*Pty_Session) slots[j].active).ready, 0) == 0 return;
             }
             _ := MsgWaitForMultipleObjectsEx(
                 1,
@@ -631,7 +631,7 @@ wait :: (milliseconds: s32) {
             );
             return;
         }
-        handles[count] = (cast(*Pty_Session) slots[i].active).ready;
+        handles[count] = (cast,addr(*Pty_Session) slots[i].active).ready;
         count += 1;
     }
     _ := MsgWaitForMultipleObjectsEx(count, cast(usize) &handles, cast(u32) duration, 16#4ff, 4);
@@ -709,7 +709,7 @@ pty_prepare_at :: (command: cstr, directory: cstr, cols: s32, rows: s32) -> s32 
         SetLastError(8);
         return windows_error("Preparing ConPTY shell");
     }
-    session := cast(*Pty_Session) value;
+    session := cast,addr(*Pty_Session) value;
     session.wake = output_wake;
     input_read: Handle;
     output_write: Handle;
@@ -753,7 +753,7 @@ pty_resize_prepared :: (cols: s32, rows: s32) -> s32 {
         SetLastError(87);
         return windows_error("Resizing prepared ConPTY shell");
     }
-    result := resize_console((cast(*Pty_Session) value).pseudo, .{ cast(s16) cols, cast(s16) rows });
+    result := resize_console((cast,addr(*Pty_Session) value).pseudo, .{ cast(s16) cols, cast(s16) rows });
     if result < 0 {
         SetLastError(cast(u32) result);
         return windows_error("Resizing prepared ConPTY shell");
@@ -768,7 +768,7 @@ pty_commit :: () -> s32 {
         SetLastError(87);
         return windows_error("Committing ConPTY shell");
     }
-    session := cast(*Pty_Session) value;
+    session := cast,addr(*Pty_Session) value;
     if ResumeThread(session.primary_thread) == INFINITE {
         _ := windows_error("Starting prepared ConPTY shell");
         pty_discard();
@@ -788,7 +788,7 @@ pty_commit_all :: () -> s32 {
     // Retain every old session until every replacement can execute. A failed
     // resume discards all staged children, including already resumed ones.
     for i: 0..slot_count if slots[i].pending != 0 {
-        session := cast(*Pty_Session) slots[i].pending;
+        session := cast,addr(*Pty_Session) slots[i].pending;
         if ResumeThread(session.primary_thread) == INFINITE {
             _ := windows_error("Starting prepared ConPTY sessions");
             for j: 0..slot_count {
@@ -800,7 +800,7 @@ pty_commit_all :: () -> s32 {
         }
     }
     for i: 0..slot_count if slots[i].pending != 0 {
-        session := cast(*Pty_Session) slots[i].pending;
+        session := cast,addr(*Pty_Session) slots[i].pending;
         _ := CloseHandle(session.primary_thread);
         session.primary_thread = 0;
         slots[i].retired = slots[i].active;
@@ -822,7 +822,7 @@ pty_read :: (data: [*]u8, capacity: s32) -> s32 {
     runtime_only();
     value := slot_table()[selected].active;
     if value == 0 || capacity <= 0 return 0;
-    session := cast(*Pty_Session) value;
+    session := cast,addr(*Pty_Session) value;
     if !session.queues_ready return 0;
     queue := &session.output_queue;
     EnterCriticalSection(&queue.lock);
@@ -836,7 +836,7 @@ pty_send :: (data: [*]const u8, length: s32) -> s32 {
     runtime_only();
     value := slot_table()[selected].active;
     if value == 0 || length < 0 || (length != 0 && cast(usize) data == 0) return 0;
-    session := cast(*Pty_Session) value;
+    session := cast,addr(*Pty_Session) value;
     if !session.queues_ready || session.stopping.load() != 0 return 0;
     queue := &session.input_queue;
     EnterCriticalSection(&queue.lock);
@@ -854,7 +854,7 @@ pty_resize :: (cols: s32, rows: s32) -> s32 {
         SetLastError(87);
         return windows_error("Resizing ConPTY shell");
     }
-    result := resize_console((cast(*Pty_Session) value).pseudo, .{ cast(s16) cols, cast(s16) rows });
+    result := resize_console((cast,addr(*Pty_Session) value).pseudo, .{ cast(s16) cols, cast(s16) rows });
     if result < 0 {
         SetLastError(cast(u32) result);
         return windows_error("Resizing ConPTY shell");
@@ -865,7 +865,7 @@ pty_status :: (code: *s32) -> s32 {
     runtime_only();
     value := slot_table()[selected].active;
     if value == 0 return -1;
-    session := cast(*Pty_Session) value;
+    session := cast,addr(*Pty_Session) value;
     if WaitForSingleObject(session.process, 0) != 0 return 0;
     result: u32;
     _ := GetExitCodeProcess(session.process, &result);

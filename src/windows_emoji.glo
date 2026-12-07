@@ -75,9 +75,9 @@ Alpha_Mask :: #fn_ptr(analysis: usize, texture_type: s32, rect: *const Rect, mas
 // `T` is the method's procedure type; the cast is checked for each one
 // (a generic body uses only what its `where` promises).
 method :: (T: type, object: usize, slot: ssize) -> T where Is_Procedure(T) {
-    table := cast([*]usize) object;
-    slots := cast([*]usize) table[0];
-    return cast(T) slots[slot];
+    table := cast,addr([*]usize) object;
+    slots := cast,addr([*]usize) table[0];
+    return cast,addr(T) slots[slot];
 }
 
 factory: usize;

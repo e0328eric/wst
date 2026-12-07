@@ -228,7 +228,7 @@ glyph_for :: (face: *Face, cp: u32) -> u32 {
 
 face_from :: (value: usize) -> ?*Face {
     if value == 0 return null;
-    return ?cast(*Face) value;
+    return ?cast,addr(*Face) value;
 }
 
 free_face :: (face: *Face) {

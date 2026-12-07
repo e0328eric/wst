@@ -209,7 +209,7 @@ cancelled_buttons :: (state: *Window_Context) {
 }
 observe_messages :: (code: s32, detail: usize, parameter: ssize) -> ssize #c_call {
     if code >= 0 {
-        message := cast(*Call_Message) parameter;
+        message := cast,addr(*Call_Message) parameter;
         if #pattern ?state = window_context_for(message.window) {
             button: u32 = 3;
             if message.message == {
@@ -296,7 +296,7 @@ frame_messages :: (
         return DefSubclassProc(window, message, detail, parameter);
     }
     result := DefSubclassProc(window, message, detail, parameter);
-    if message == 16#46 fit_maximized(window, cast(*Window_Position) parameter); // WM_WINDOWPOSCHANGING
+    if message == 16#46 fit_maximized(window, cast,addr(*Window_Position) parameter); // WM_WINDOWPOSCHANGING
     return result;
 }
 
@@ -692,7 +692,7 @@ pointer_cursor :: (axis: s32) {
     resource: usize = 32513;
     if      axis == 1 resource = 32644;
     else if axis == 2 resource = 32645;
-    _ := SetCursor(LoadCursorW(0, cast([*]const u16) resource));
+    _ := SetCursor(LoadCursorW(0, cast,addr([*]const u16) resource));
 }
 pointer_arrow :: () {
     window := platform_window();
@@ -700,7 +700,7 @@ pointer_arrow :: () {
     if window == 0 return;
     if GetCapture() != window && (GetCursorPos(&point) == 0 || WindowFromPoint(point) != window)
         return;
-    _ := SetCursor(LoadCursorW(0, cast([*]const u16) 32512));
+    _ := SetCursor(LoadCursorW(0, cast,addr([*]const u16) 32512));
 }
 cancel_pointer :: () {
     window := platform_window();

@@ -111,7 +111,7 @@ reload :: (path: str, active: *C.Config, terminal: *T.Terminal, state: *State) -
     if P.apply_all_settings(
         target.font_family.c_string(),
         target.font_size,
-        cast([*]const P.Key_Binding) &target.keybindings.items,
+        cast,pun([*]const P.Key_Binding) &target.keybindings.items,
         target.keybindings.count,
         cols_axis,
         rows_axis,
@@ -239,7 +239,7 @@ reload_workspace :: (
     if P.apply_all_settings(
         target.font_family.c_string(),
         target.font_size,
-        cast([*]const P.Key_Binding) &target.keybindings.items,
+        cast,pun([*]const P.Key_Binding) &target.keybindings.items,
         target.keybindings.count,
         cols_axis,
         rows_axis,
@@ -344,7 +344,7 @@ reload_keybindings :: (path: str, active: *C.Config) -> bool {
         }
         bindings.profile_ids[i] = index + 1;
     }
-    if P.set_keybindings(cast([*]const P.Key_Binding) &bindings.items, bindings.count) == 0 {
+    if P.set_keybindings(cast,pun([*]const P.Key_Binding) &bindings.items, bindings.count) == 0 {
         remember_error(P.error().to_string());
         return false;
     }
@@ -371,7 +371,7 @@ restore_native :: (active: *const C.Config, width: s32, height: s32) {
     _ := P.apply_all_settings(
         active.font_family.c_string(),
         active.font_size,
-        cast([*]const P.Key_Binding) &active.keybindings.items,
+        cast,pun([*]const P.Key_Binding) &active.keybindings.items,
         active.keybindings.count,
         0,
         0,

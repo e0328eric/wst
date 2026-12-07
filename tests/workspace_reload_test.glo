@@ -239,7 +239,7 @@ main :: () {
     window := H.test_window();
     #assert window != 0;
     #assert P.set_keybindings(
-        cast([*]const P.Key_Binding) &cfg.keybindings.items,
+        cast,pun([*]const P.Key_Binding) &cfg.keybindings.items,
         cfg.keybindings.count
     ) != 0;
     native_tab_key(window, 68, true);

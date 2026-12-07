@@ -68,7 +68,7 @@ main :: () {
         1,
         16,
         16,
-        cast([*]const P.Render_Cell) &t.cells[0],
+        cast,pun([*]const P.Render_Cell) &t.cells[0],
         0,
         0,
         0,
