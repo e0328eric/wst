@@ -40,7 +40,11 @@ require_gui_sdk :: () {
         .["Gui/Window.glo", "select_window ::", "several windows in one process"],
         .["Gui/Input_Types.glo", "Transparent ::", "Window_Flags.Transparent"],
         .["Gui/Window.glo", "window_transparent ::", "window_transparent"],
-        .["Gui/Window.glo", "text_preedit ::", "input method composition (text_preedit, set_text_cursor)"]
+        .[
+            "Gui/Window.glo",
+            "text_preedit ::",
+            "input method composition (text_preedit, set_text_cursor)"
+        ]
     ];
     for feature: features {
         if read_file(path_join(GLOSSO_STANDARD_DIRECTORY, feature[0])) == {
@@ -49,8 +53,12 @@ require_gui_sdk :: () {
             if source.contains(feature[1]) continue;
         case .Err;
         }
-        print("wst build: the Glosso SDK at {} lacks {} ({}); update Glosso.\n",
-            GLOSSO_STANDARD_DIRECTORY, feature[2], feature[0]);
+        print(
+            "wst build: the Glosso SDK at {} lacks {} ({}); update Glosso.\n",
+            GLOSSO_STANDARD_DIRECTORY,
+            feature[2],
+            feature[0]
+        );
         exit(1);
     }
 }
@@ -84,16 +92,19 @@ executable_path :: (root: str, name: str) -> str {
 // configurations or the Windows release layout. Linux runs the others.
 windows_only_test :: (stem: str) -> bool {
     for name: .[
-        "chrome_app_test", "chrome_window_test", "colors_test", "config_reload_app_test",
-        "config_reload_test", "config_test", "config_watch_test", "divider_app_test",
-        "keybinding_modifier_test", "kitty_transport_test", "profile_config_test",
-        "frontend_windows_test", "gui_input_window_test", "gui_recovery_test", "gui_render_test",
-        "icon_test", "keybinding_native_test", "kitty_render_test", "ligature_render_test",
-        "native_reload_test", "native_sessions_test", "native_zoom_test", "platform_test",
-        "pointer_native_test", "profile_app_test", "profile_native_test", "release_test",
-        "render_test", "shell_test", "tab_drag_app_test", "transparency_native_test",
-        "wait_test", "windows_gui_test", "windows_pty_test", "windows_shaping_test",
-        "workspace_app_test", "workspace_reload_test", "workspace_transfer_test"
+        "chrome_app_test",          "chrome_window_test",     "colors_test",
+        "config_reload_app_test",   "config_reload_test",     "config_test",
+        "config_watch_test",        "divider_app_test",       "keybinding_modifier_test",
+        "kitty_transport_test",     "profile_config_test",    "frontend_windows_test",
+        "gui_input_window_test",    "gui_recovery_test",      "gui_render_test",
+        "icon_test",                "keybinding_native_test", "kitty_render_test",
+        "ligature_render_test",     "native_reload_test",     "native_sessions_test",
+        "native_zoom_test",         "platform_test",          "pointer_native_test",
+        "profile_app_test",         "profile_native_test",    "release_test",
+        "render_test",              "shell_test",             "tab_drag_app_test",
+        "transparency_native_test", "wait_test",              "windows_gui_test",
+        "windows_pty_test",         "windows_shaping_test",   "workspace_app_test",
+        "workspace_reload_test",    "workspace_transfer_test"
     ] if stem == name return true;
     return false;
 }
