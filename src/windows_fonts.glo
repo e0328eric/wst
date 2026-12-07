@@ -1,6 +1,7 @@
 //! Installed-font discovery and screenshot encoding through Windows APIs.
 //! Drawing remains entirely in std/Gui; DirectWrite exposes bytes and optional
 //! retained faces for the terminal's OpenType shaping service.
+#import "Meta" { Is_Procedure };
 #import "Context";
 #import "Memory";
 #import "Format";
@@ -127,7 +128,9 @@ bgra_format: Guid = .{
     .[16#b1, 16#85, 16#3d, 16#77, 16#76, 16#8d, 16#c9, 16#0f]
 };
 
-method :: (T: type, object: usize, index: ssize) -> T {
+// `T` is the method's procedure type; the cast is checked for each one
+// (a generic body uses only what its `where` promises).
+method :: (T: type, object: usize, index: ssize) -> T where Is_Procedure(T) {
     table := cast([*]usize) object;
     slots := cast([*]usize) table[0];
     return cast(T) slots[index];

@@ -2,6 +2,7 @@
 //! Glyph indices are rendered by the existing Gui font rasterizer through a
 //! private cmap; the terminal still owns cell positions and source characters.
 F :: #import "windows_fonts.glo";
+#import "Meta" { Is_Procedure };
 #import "Math/Core";
 
 dwrite :: #library,system "dwrite";
@@ -88,7 +89,9 @@ sink_id: Guid = .{
 };
 unknown_id: Guid = .{ 0, 0, 0, .[16#c0, 0, 0, 0, 0, 0, 0, 16#46] };
 
-method :: (T: type, object: usize, index: ssize) -> T {
+// `T` is the method's procedure type; the cast is checked for each one
+// (a generic body uses only what its `where` promises).
+method :: (T: type, object: usize, index: ssize) -> T where Is_Procedure(T) {
     table := cast([*]usize) object;
     slots := cast([*]usize) table[0];
     return cast(T) slots[index];

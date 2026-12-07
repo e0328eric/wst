@@ -1,5 +1,6 @@
 //! Rasterize Segoe UI Emoji's color layers with DirectWrite. The renderer
 //! uploads the resulting straight-alpha RGBA pixels to Gui textures.
+#import "Meta" { Is_Procedure };
 F :: #import "windows_fonts.glo";
 #import "Memory";
 #import "Context";
@@ -71,7 +72,9 @@ Analyze :: #fn_ptr(
 Bounds :: #fn_ptr(analysis: usize, texture_type: s32, rect: *Rect) -> s32 #c_call;
 Alpha_Mask :: #fn_ptr(analysis: usize, texture_type: s32, rect: *const Rect, mask: [*]u8, size: u32) -> s32 #c_call;
 
-method :: (T: type, object: usize, slot: ssize) -> T {
+// `T` is the method's procedure type; the cast is checked for each one
+// (a generic body uses only what its `where` promises).
+method :: (T: type, object: usize, slot: ssize) -> T where Is_Procedure(T) {
     table := cast([*]usize) object;
     slots := cast([*]usize) table[0];
     return cast(T) slots[slot];
