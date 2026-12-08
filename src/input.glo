@@ -60,7 +60,7 @@ key_sequence :: (key: s32, mods: s32, application: bool) -> str {
 }
 
 paste :: (text: str, bracketed: bool) -> str {
-    builder := String_Builder.make_len_cap(
+    builder := String_Builder.new(
         .cap = text.count + 12,
         .allocator = context.temp_allocator,
     );
