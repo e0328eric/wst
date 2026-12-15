@@ -302,7 +302,7 @@ task :: () {
             exit(1);
         }
     } else {
-        #if EXEC.os != .Windows || EXEC.cpu != .X86_64 || OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc {
+        #if EXEC.os != .Windows || EXEC.cpu != .X86_64 || OUT.os != .Windows || OUT.cpu != .X86_64 {
             print("wst build tasks require native Windows x64 MSVC or Linux GNU Glosso\n");
             exit(1);
         }

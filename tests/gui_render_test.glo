@@ -22,7 +22,7 @@ ink_count :: (bitmap: str, x: s32, y: s32, width: s32, height: s32, background: 
     offset := cast(ssize) little32(bitmap, 10);
     count: ssize;
     for row: 0..height for column: 0..width {
-        at := offset + (cast(ssize) y + row) * stride + (cast(ssize) x + column) * 4;
+        at := offset + (cast(ssize) y + cast(ssize) row) * stride + (cast(ssize) x + cast(ssize) column) * 4;
         if (little32(bitmap, at) & 16#ffffff) != background count += 1;
     }
     return count;

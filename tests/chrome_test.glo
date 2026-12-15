@@ -279,13 +279,13 @@ ordering_case :: (labels: []const Profile_Label, order: []const s32, expected: [
         cfg.default_profile = expected[0].clone();
     }
     for i: 0..order.count {
-        label := labels[order[i]];
+        entry := labels[order[i]];
         cfg.profiles[i] = .{
-            .id = label.id.clone(),
-            .name = label.name.clone(),
+            .id = entry.id.clone(),
+            .name = entry.name.clone(),
             .shell = "cmd".clone(),
-            .command = label.id.clone(),
-            .starting_directory = label.name.clone()
+            .command = entry.id.clone(),
+            .starting_directory = entry.name.clone()
         };
         cfg.keybindings.items[i] = .{ cast(s32)(112 + i), 0, cast(s32) K.Action.New_Tab };
         cfg.keybindings.profile_ids[i] = cast(s32) i + 1;

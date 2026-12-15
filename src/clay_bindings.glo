@@ -11,7 +11,7 @@
 clay_library_source :: () -> str {
     location := #source_location;
     source := tprint("{}/../vendor/clay/clay.c", path_dirname(location.filename));
-    #if OUT.os != .Windows {
+    #if OUT.os != .Windows || OUT.abi != .Msvc {
         source = gnu_abi_source(path_dirname(location.filename));
         if source.count == 0
             return "#comptime { #compile_error \"could not prepare Clay for this target\"; }";
@@ -30,8 +30,9 @@ clay_library_source :: () -> str {
     }
 }
 // These bindings use the MSVC layout, where Clay's packed enums still occupy
-// four bytes. GCC and Clang pack them into one, so other targets compile Clay
-// from a build copy whose enums are plain C enums. The vendored file is unchanged.
+// four bytes. GCC and Clang pack them into one, so other targets (MinGW-w64
+// on Windows included) compile Clay from a build copy whose enums are plain C
+// enums. The vendored file is unchanged.
 gnu_abi_source :: (directory: str) -> str {
     header: str;
     if read_file(tprint("{}/../vendor/clay/clay.h", directory), 4 * 1024 * 1024) == {

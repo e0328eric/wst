@@ -143,14 +143,15 @@ ToUnicodeEx :: (
     layout: Handle
 ) -> s32 #foreign user32 "ToUnicodeEx";
 
+#enable(public);
+
+// Public because Window_Context, whose fields are all public, holds these.
 Release_Queue :: struct {
     entries: [256]u8;
     head: u32;
     tail: u32;
     overflow: bool;
 }
-
-#enable(public);
 
 Window_Context :: struct {
 

@@ -23,12 +23,12 @@ snapshot_file :: (path: str) -> str {
     }
 }
 main :: () {
-    for label: .["dev", "0.1.0", "v1.2.3-beta_2", "A..z"] check(
-        R.valid_version(label),
+    for version: .["dev", "0.1.0", "v1.2.3-beta_2", "A..z"] check(
+        R.valid_version(version),
         "safe version labels are accepted"
     );
-    for label: .["", "../escape", "a/b", "a\\b", "-start", "a\n", "a\r", "a\0", "á", "white space"]
-        check(!R.valid_version(label), "version labels cannot escape or add control bytes");
+    for version: .["", "../escape", "a/b", "a\\b", "-start", "a\n", "a\r", "a\0", "á", "white space"]
+        check(!R.valid_version(version), "version labels cannot escape or add control bytes");
     long: [65]u8;
     for i: 0..65 long[i] = #char "a";
     check(!R.valid_version(cast(str) long[..]), "version length is bounded");

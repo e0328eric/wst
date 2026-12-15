@@ -28,7 +28,7 @@ Chrome :: #import "chrome.glo";
 #import "Memory/Object";
 
 #comptime {
-    #if(OUT.os != .Windows || OUT.cpu != .X86_64 || OUT.abi != .Msvc) && (
+    #if(OUT.os != .Windows || OUT.cpu != .X86_64) && (
         OUT.os != .Linux || OUT.abi != .Gnu
     ) {
         #compile_error "wst requires the Windows x64 MSVC or Linux GNU target";

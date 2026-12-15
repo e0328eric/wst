@@ -471,30 +471,30 @@ draw_menu :: (
                 pixels(5, d),
                 mix(surface, cfg.accent, 18)
             );
-        label: str = "New tab";
+        label_name: str = "New tab";
         detail: str = "default";
         if row > 0 && row <= cfg.profile_count {
             profile := &cfg.profiles[profile_at(cfg, row - 1)];
-            label = profile.name;
+            label_name = profile.name;
             detail = "";
             if profile.id == cfg.default_profile detail = "default";
         } else if row == cfg.profile_count + 1 {
-            label = "Split right";
+            label_name = "Split right";
             detail = "";
         } else if row == cfg.profile_count + 2 {
-            label = "Split below";
+            label_name = "Split below";
             detail = "";
         } else if row == cfg.profile_count + 3 {
-            label = "Close tab";
+            label_name = "Close tab";
             detail = "";
         } else if row == cfg.profile_count + 4 {
-            label = "Zoom out";
+            label_name = "Zoom out";
             detail = "";
         } else if row == cfg.profile_count + 5 {
-            label = "Reset zoom";
+            label_name = "Reset zoom";
             detail = "100%";
         } else if row == cfg.profile_count + 6 {
-            label = "Zoom in";
+            label_name = "Zoom in";
             detail = "";
         }
         text_width := rect.width - pixels(30, d);
@@ -504,7 +504,7 @@ draw_menu :: (
             y,
             text_width,
             pixels(27, d),
-            label.c_string(),
+            label_name.c_string(),
             cfg.foreground
         );
         if detail.count > 0
