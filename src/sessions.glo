@@ -7,6 +7,9 @@ V :: #import "controls.glo";
 M :: #import "workspace.glo";
 H :: #import "launch.glo";
 #import "Strings/Utf8";
+
+#enable(public);
+
 #export "config.glo" {
     Config
 };
@@ -25,8 +28,6 @@ H :: #import "launch.glo";
 #export "launch.glo" {
     Launch
 };
-
-#enable(public);
 
 Selection :: struct {
     active: bool;

@@ -1,11 +1,12 @@
 //! An owned launch snapshot keeps a running pane independent of later config edits.
 C :: #import "config.glo";
 #import "Strings/Utf8";
+
+#enable(public);
+
 #export "config.glo" {
     Config
 };
-
-#enable(public);
 
 Launch :: struct {
     profile_id: str;

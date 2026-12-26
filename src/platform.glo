@@ -1,2 +1,5 @@
 //! Compatibility facade; std.Gui owns the frontend.
+
+#enable(public);
+
 #export "frontend.glo";

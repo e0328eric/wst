@@ -12,6 +12,9 @@ Config_Paths :: #import "config_paths.glo";
 }
 #import "Strings/Utf8";
 #import "Math/Core";
+
+#enable(public);
+
 #export "platform_types.glo";
 #export "native.glo" {
     file_stamp, file_exists, error_dialog, help_dialog, error, ticks, wait,
@@ -19,8 +22,6 @@ Config_Paths :: #import "config_paths.glo";
     pty_commit_all, pty_discard, pty_read, pty_send, pty_resize, pty_status,
     pty_close, pty_create, pty_create_at, pty_select, pty_selected
 };
-
-#enable(public);
 
 Window_Context :: struct {
     window: G.Window;

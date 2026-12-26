@@ -9,11 +9,12 @@ N :: #import "native.glo";
     libc :: #library "c";
     GetLastError :: () -> s32 #foreign libc "getpid";
 }
+
+#enable(public);
+
 #export "platform_types.glo" {
     Event, Key_Binding, Divider_Hit
 };
-
-#enable(public);
 
 Text_Prediction :: struct {
     codepoint: u32;

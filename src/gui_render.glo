@@ -20,15 +20,6 @@ Terminal :: #import "terminal.glo";
 #import "Io";
 #import "Math/Core";
 #import "Strings/Utf8";
-#export "Gui" {
-    Window, Font
-};
-#export "Gui/Native" {
-    Native_Rect, Native_Color, Native_Vec2
-};
-#export "platform_types.glo" {
-    Render_Cell
-};
 
 bytes_view :: (data: [*]const u8, count: ssize) -> []const u8 #magic "slice_from_pointer";
 #if OUT.os == .Windows {
@@ -55,6 +46,16 @@ runtime_only :: () #inline,always {
 }
 
 #enable(public);
+
+#export "Gui" {
+    Window, Font
+};
+#export "Gui/Native" {
+    Native_Rect, Native_Color, Native_Vec2
+};
+#export "platform_types.glo" {
+    Render_Cell
+};
 
 Command_Kind :: enum {
     Rectangle;

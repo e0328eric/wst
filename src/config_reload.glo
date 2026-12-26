@@ -7,6 +7,12 @@ U :: #import "sessions.glo";
 M :: #import "workspace.glo";
 H :: #import "launch.glo";
 #import "Strings/Utf8";
+
+reload_error_storage: [4096]u8;
+reload_error_count: ssize;
+
+#enable(public);
+
 #export "config.glo" {
     Config
 };
@@ -19,11 +25,6 @@ H :: #import "launch.glo";
 #export "workspace.glo" {
     Workspace
 };
-
-reload_error_storage: [4096]u8;
-reload_error_count: ssize;
-
-#enable(public);
 
 State :: struct {
     // The file baseline is independent of CLI overrides and temporary zoom.

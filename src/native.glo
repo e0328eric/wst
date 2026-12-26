@@ -1,6 +1,9 @@
 //! Compatibility facade for operating-system services implemented directly in Glosso.
 //! std.Gui owns windowing, input and rendering; these modules bind native APIs:
 //! Windows APIs on Windows, POSIX and GLFW on Linux (Wayland or X11).
+
+#enable(public);
+
 #export "platform_types.glo" {
     File_Stamp
 };

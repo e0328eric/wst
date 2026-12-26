@@ -7,12 +7,6 @@
 #import "Math/Core";
 Keymap :: #import "keybindings.glo";
 Colors :: #import "colors.glo";
-// Config exposes this record publicly; export its types without the other
-// module's defaults() function, which would conflict with Config's defaults.
-#export "keybindings.glo" {
-    Binding, Bindings, Action
-};
-
 // This builds Lua into the executable, with no runtime Lua DLL dependency.
 // A small explicit C API surface keeps the generated binding set inexpensive.
 #insert #comptime static_bindings_source(.["lua_State"]);
@@ -56,6 +50,12 @@ config_error_storage: [4096]u8;
 config_error_count: ssize;
 
 #enable(public);
+
+// Config exposes this record publicly; export its types without the other
+// module's defaults() function, which would conflict with Config's defaults.
+#export "keybindings.glo" {
+    Binding, Bindings, Action
+};
 
 // Shell names the configuration accepts. Windows launches its console
 // shells through ConPTY; Linux launches POSIX shells on a pseudo-terminal,
