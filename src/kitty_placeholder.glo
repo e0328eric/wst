@@ -1,0 +1,108 @@
+//! Unicode placeholders of the Kitty graphics protocol. An application prints
+//! U+10EEEE where a cell of an image belongs: combining marks give the row and
+//! column within the image, the text color its ID, and the underline color its
+//! placement. The image then moves, scrolls and disappears with the text.
+
+Mark_Range :: struct {
+    first: u32;
+    count: s32;
+}
+// The protocol numbers these marks from zero in this order. They are the
+// entries of Kitty's rowcolumn-diacritics.txt, as runs of codepoints.
+MARKS: [86]Mark_Range : .[
+    .{ 16#305, 1 }, .{ 16#30d, 2 }, .{ 16#310, 1 }, .{ 16#312, 1 },
+    .{ 16#33d, 3 }, .{ 16#346, 1 }, .{ 16#34a, 3 }, .{ 16#350, 3 },
+    .{ 16#357, 1 }, .{ 16#35b, 1 }, .{ 16#363, 13 }, .{ 16#483, 5 },
+    .{ 16#592, 4 }, .{ 16#597, 3 }, .{ 16#59c, 6 }, .{ 16#5a8, 2 },
+    .{ 16#5ab, 2 }, .{ 16#5af, 1 }, .{ 16#5c4, 1 }, .{ 16#610, 8 },
+    .{ 16#657, 5 }, .{ 16#65d, 2 }, .{ 16#6d6, 7 }, .{ 16#6df, 4 },
+    .{ 16#6e4, 1 }, .{ 16#6e7, 2 }, .{ 16#6eb, 2 }, .{ 16#730, 1 },
+    .{ 16#732, 2 }, .{ 16#735, 2 }, .{ 16#73a, 1 }, .{ 16#73d, 1 },
+    .{ 16#73f, 3 }, .{ 16#743, 1 }, .{ 16#745, 1 }, .{ 16#747, 1 },
+    .{ 16#749, 2 }, .{ 16#7eb, 7 }, .{ 16#7f3, 1 }, .{ 16#816, 4 },
+    .{ 16#81b, 9 }, .{ 16#825, 3 }, .{ 16#829, 5 }, .{ 16#951, 1 },
+    .{ 16#953, 2 }, .{ 16#f82, 2 }, .{ 16#f86, 2 }, .{ 16#135d, 3 },
+    .{ 16#17dd, 1 }, .{ 16#193a, 1 }, .{ 16#1a17, 1 }, .{ 16#1a75, 8 },
+    .{ 16#1b6b, 1 }, .{ 16#1b6d, 7 }, .{ 16#1cd0, 3 }, .{ 16#1cda, 2 },
+    .{ 16#1ce0, 1 }, .{ 16#1dc0, 2 }, .{ 16#1dc3, 7 }, .{ 16#1dcb, 2 },
+    .{ 16#1dd1, 22 }, .{ 16#1dfe, 1 }, .{ 16#20d0, 2 }, .{ 16#20d4, 4 },
+    .{ 16#20db, 2 }, .{ 16#20e1, 1 }, .{ 16#20e7, 1 }, .{ 16#20e9, 1 },
+    .{ 16#20f0, 1 }, .{ 16#2cef, 3 }, .{ 16#2de0, 32 }, .{ 16#a66f, 1 },
+    .{ 16#a67c, 2 }, .{ 16#a6f0, 2 }, .{ 16#a8e0, 18 }, .{ 16#aab0, 1 },
+    .{ 16#aab2, 2 }, .{ 16#aab7, 2 }, .{ 16#aabe, 2 }, .{ 16#aac1, 1 },
+    .{ 16#fe20, 7 }, .{ 16#10a0f, 1 }, .{ 16#10a38, 1 }, .{ 16#1d185, 5 },
+    .{ 16#1d1aa, 4 }, .{ 16#1d242, 3 }
+];
+
+FIELD: u32 :: 16#1ff;
+
+#enable(public);
+
+CODEPOINT: u32 :: 16#10eeee;
+/// The rows and the columns that marks can number.
+MAX_ROWS: s32 :: 297;
+/// A cell stores a placeholder as this bit, above any codepoint, and its marks:
+/// nine bits each for the row, column and high image ID byte, from the lowest.
+/// A field is one more than its number, or zero without a mark.
+CELL: u32 :: 16#80000000;
+
+is_cell :: (codepoint: u32) -> bool {
+    return (codepoint & CELL) != 0;
+}
+
+/// The number a combining mark stands for, or -1.
+mark_number :: (codepoint: u32) -> s32 {
+    number: s32;
+    for range: MARKS {
+        if codepoint < range.first return -1;
+        offset := cast(s32)(codepoint - range.first);
+        if offset < range.count return number + offset;
+        number += range.count;
+    }
+    return -1;
+}
+
+/// Adds the next mark to a placeholder cell. Marks after the third mean nothing.
+with_mark :: (cell: u32, number: s32) -> u32 {
+    for field: cast(u32) 0..3 {
+        shift := 9 * field;
+        if ((cell >> shift) & FIELD) != 0 continue;
+        if field == 2 && number > 255 return cell;
+        return cell | (cast(u32)(number + 1) << shift);
+    }
+    return cell;
+}
+
+/// The cell of an image that a placeholder shows.
+Tile :: struct {
+    valid: bool;
+    image: u32;
+    placement: u32;
+    row: s32;
+    column: s32;
+}
+
+/// Reads a placeholder cell. `low_id` and `placement` come from its colors.
+/// Missing marks continue the placeholder to its left, when that one fits.
+tile :: (cell: u32, low_id: u32, placement: u32, left: Tile) -> Tile {
+    row := cast(s32)(cell & FIELD) - 1;
+    column := cast(s32)((cell >> 9) & FIELD) - 1;
+    high := cast(s32)((cell >> 18) & FIELD) - 1;
+    follows := left.valid && (left.image & 16#ffffff) == low_id && left.placement == placement &&
+        (row < 0 || row == left.row) && (column < 0 || column == left.column + 1);
+    if follows {
+        row = left.row;
+        column = left.column + 1;
+        if high < 0 high = cast(s32)(left.image >> 24);
+    }
+    if row < 0    row = 0;
+    if column < 0 column = 0;
+    if high < 0   high = 0;
+    return .{
+        .valid = true,
+        .image = low_id | (cast(u32) high << 24),
+        .placement = placement,
+        .row = row,
+        .column = column
+    };
+}

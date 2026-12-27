@@ -6,6 +6,7 @@ N :: #import "native.glo";
     Presentation :: #import "gui_presentation.glo";
 }
 T :: #import "terminal.glo";
+Placeholder :: #import "kitty_placeholder.glo";
 C :: #import "config.glo";
 Colors :: #import "colors.glo";
 L :: #import "layout.glo";
@@ -29,9 +30,9 @@ Chrome :: #import "chrome.glo";
 
 #comptime {
     #if(OUT.os != .Windows || OUT.cpu != .X86_64) && (
-        OUT.os != .Linux || OUT.abi != .Gnu
+        OUT.os != .Linux || (OUT.abi != .Gnu && OUT.abi != .Musl)
     ) {
-        #compile_error "wst requires the Windows x64 MSVC or Linux GNU target";
+        #compile_error "wst requires the Windows x64 MSVC, Linux GNU or Linux musl target";
     }
 }
 
@@ -57,6 +58,7 @@ Tab_Drag :: struct {
     start: N.Point;
     moving: bool;
 }
+NO_ANIMATION: u64: 16#ffffffffffffffff;
 App_Window :: struct {
     surface: P.Window_Context;
     hwnd: usize;
@@ -85,6 +87,8 @@ App_Window :: struct {
     last_blink: u64;
     output_cursor: s32;
     next_graphics_retry: u64;
+    // When an animated image in view needs its next frame, if any does.
+    next_animation: u64 = NO_ANIMATION;
     reload_notice_storage: [4096]u8;
     reload_notice_count: ssize;
     reload_notice_error: bool;
@@ -229,6 +233,11 @@ utf8_append :: (bytes: *[..]u8, cp: u32) {
         );
     }
 }
+// A cell of an image copies as a blank.
+copied_codepoint :: (cell: T.Cell) -> u32 {
+    if Placeholder.is_cell(cell.codepoint) return 32;
+    return cell.codepoint;
+}
 copy_selection :: (t: *T.Terminal, s: *Selection) {
     if !s.active return;
     first := s.start;
@@ -247,12 +256,12 @@ copy_selection :: (t: *T.Terminal, s: *Selection) {
         right := t.cols - 1;
         if row == first / t.cols left = first % t.cols;
         if row == last / t.cols  right = last % t.cols;
-        while right >= left && T.visible_cell(t, right, row).codepoint == 32 right -= 1;
+        while right >= left && copied_codepoint(T.visible_cell(t, right, row)) == 32 right -= 1;
         col := left;
         while col <= right {
             c := T.visible_cell(t, col, row);
             if (c.flags & 16) == 0 {
-                utf8_append(&bytes, c.codepoint);
+                utf8_append(&bytes, copied_codepoint(c));
                 if (c.flags & T.CELL_EMOJI_STYLE) != 0 utf8_append(&bytes, 16#fe0f);
                 if (c.flags & T.CELL_TEXT_STYLE) != 0  utf8_append(&bytes, 16#fe0e);
             }
@@ -524,6 +533,7 @@ open_surface :: (
         set_reload_notice(tprint("Unknown profile: {}", profile_id), true);
         return false;
     }
+    P.pty_cell_size(0, cw, ch);
     if !U.open_launch(book, id, cfg, &launch, U.columns(layout, cw), U.rows(layout, ch)) {
         set_reload_notice(tprint("Could not open a shell: {}", P.error().to_string()), true);
         return false;
@@ -736,13 +746,11 @@ draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused
             if (c.flags & 8) != 0 && selected(s, y * t.cols + x + 1) is_selected = true;
             flags := c.flags;
             if is_selected flags |= 16#80000000;
-            render_cells[y * t.cols + x] = .{
-                c.codepoint,
-                c.fg,
-                c.bg,
-                flags,
-                Colors.resolve_underline(&t.palette, c.underline_color)
-            };
+            // A placeholder's underline color is a number, not a color to look up.
+            underline := c.underline_color;
+            if !Placeholder.is_cell(c.codepoint)
+                underline = Colors.resolve_underline(&t.palette, underline);
+            render_cells[y * t.cols + x] = .{ c.codepoint, c.fg, c.bg, flags, underline };
         }
     }
     cursor_x := t.cursor_x;
@@ -760,6 +768,7 @@ draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused
         if cursor_x >= t.cols                           show_cursor = 0;
     }
     _ := P.grid_context(id);
+    T.anchor_images(t);
     P.grid_clipped(
         cast(s32) layout.viewport_x,
         cast(s32) layout.viewport_y,
@@ -1157,6 +1166,10 @@ window_wait :: () -> s32 {
     wait_ms := clamp(cast(s32)(550 - now % 550), 0, 100);
     for app: windows {
         if app.dirty && app.width > 0 && app.height > 0 return 0;
+        if app.next_animation != NO_ANIMATION {
+            if now >= app.next_animation return 0;
+            wait_ms = clamp(cast(s32)(app.next_animation - now), 0, wait_ms);
+        }
         if !app.config_watch.active                     continue;
         next_poll := app.config_watch.last_poll + 250;
         if now >= next_poll return 0;
@@ -1403,6 +1416,24 @@ report_pointer :: (app: *App_Window, event: P.Event) -> bool {
         send(T.mouse_report(t, held + 32, col, row, mods, false));
     }
     return capture.pane != 0;
+}
+
+// Advances the animated images of the visible panes when their time has come,
+// or when something else may have started or stopped one.
+animate_panes :: (app: *App_Window) {
+    now := P.ticks();
+    if !app.dirty && now < app.next_animation return;
+    app.next_animation = NO_ANIMATION;
+    if app.width <= 0 || app.height <= 0 return;
+    for i: 0..32 {
+        p := &app.book.panes[i];
+        if !p.used || M.pane_tab(&app.workspace, cast(s32) i + 1) != app.workspace.active continue;
+        wait := T.animate_images(&p.terminal, now, &app.dirty);
+        if wait < 0 continue;
+        // Faster frames than this would not be seen.
+        if wait < 10                                 wait = 10;
+        if now + cast(u64) wait < app.next_animation app.next_animation = now + cast(u64) wait;
+    }
 }
 
 step_window :: (app: *App_Window) -> bool {
@@ -2063,6 +2094,7 @@ step_window :: (app: *App_Window) -> bool {
         app.previous_title = title.clone();
         P.title(title.c_string());
     }
+    animate_panes(app);
     blink := P.ticks() / 550;
     if blink != app.last_blink {
         app.dirty = true;

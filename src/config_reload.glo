@@ -147,6 +147,7 @@ reload :: (path: str, active: *C.Config, terminal: *T.Terminal, state: *State) -
     T.set_history_limit(terminal, target.scrollback);
     T.set_default_colors(terminal, target.foreground, target.background);
     T.set_palette(terminal, &target.palette);
+    T.set_special_colors(terminal, U.special_colors(&target));
     if replace_session T.begin_session(terminal);
     T.resize(terminal, cols, rows);
     C.release(active);
@@ -302,8 +303,10 @@ reload_workspace :: (
         T.set_history_limit(&pane.terminal, target.scrollback);
         T.set_default_colors(&pane.terminal, target.foreground, target.background);
         T.set_palette(&pane.terminal, &target.palette);
+        T.set_special_colors(&pane.terminal, U.special_colors(&target));
         if replacements[i] U.reset_session(pane);
         T.resize(&pane.terminal, cols, rows);
+        U.set_cell_size(pane, cw, ch);
         if old_offset != pane.terminal.view_offset pane.selection.active = false;
         pane.selection.dragging = false;
         pane.scroll_dragging = false;

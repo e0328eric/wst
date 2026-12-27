@@ -1,5 +1,7 @@
 //! Terminal-facing frontend implemented with std.Gui windowing, input and drawing.
-G :: #import "Gui";
+// musl builds embed Gui's scene runtime, so that wst can be copied to another
+// system alone. Every import of Gui in the program must agree on this.
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
 I :: #import "gui_input.glo";
 R :: #import "gui_render.glo";
 N :: #import "native.glo";
@@ -20,7 +22,7 @@ Config_Paths :: #import "config_paths.glo";
     file_stamp, file_exists, error_dialog, help_dialog, error, ticks, wait,
     pty_start, pty_prepare, pty_prepare_at, pty_resize_prepared, pty_commit,
     pty_commit_all, pty_discard, pty_read, pty_send, pty_resize, pty_status,
-    pty_close, pty_create, pty_create_at, pty_select, pty_selected
+    pty_close, pty_create, pty_create_at, pty_select, pty_selected, pty_cell_size
 };
 
 Window_Context :: struct {
@@ -99,8 +101,8 @@ open_window :: (
     // Prepare the custom frame and font before exposing a visible window.
     flags := G.Window_Flags.High_Dpi | G.Window_Flags.Hidden;
     #if OUT.os != .Windows {
-        // GLFW's Wayland backend never maps a window created hidden, so a
-        // window that will be shown is created visible.
+        // Gui centers an X11 window only when it is created visible. A Wayland
+        // window appears with its first frame either way.
         visible := hidden == 0;
         if #pattern ?saved = placement visible = saved.visible;
         if visible                     flags = G.Window_Flags.High_Dpi;

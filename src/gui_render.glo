@@ -1,7 +1,7 @@
 //! Terminal drawing through the standard Gui renderer. Coordinates at this
 //! boundary are physical pixels, matching ConPTY cells and Clay's scaled layout.
-G :: #import "Gui";
-GN :: #import "Gui/Native";
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+GN :: #import "Gui/Native"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
 Types :: #import "platform_types.glo";
 Colors :: #import "colors.glo";
 #if OUT.os == .Windows {
@@ -15,6 +15,7 @@ Glyph_Font :: #import "glyph_font.glo";
 #import "Unicode";
 Emoji_Render :: #import "emoji_render.glo";
 Kitty :: #import "kitty_store.glo";
+Placeholder :: #import "kitty_placeholder.glo";
 Terminal :: #import "terminal.glo";
 #import "Format";
 #import "Io";
@@ -47,10 +48,10 @@ runtime_only :: () #inline,always {
 
 #enable(public);
 
-#export "Gui" {
+#export "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl) {
     Window, Font
 };
-#export "Gui/Native" {
+#export "Gui/Native"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl) {
     Native_Rect, Native_Color, Native_Vec2
 };
 #export "platform_types.glo" {
@@ -65,6 +66,7 @@ Command_Kind :: enum {
     Stroke;
     Image;
     Powerline;
+    Braille;
     Color_Emoji;
 }
 Command :: struct {
@@ -96,7 +98,10 @@ Image_Command :: struct {
     clip: GN.Native_Rect;
 }
 Image_Texture :: struct {
+    // The image, and which of its frames or colorings the texture holds.
+    source: u64;
     token: u64;
+    smooth: bool;
     texture: G.Texture;
     context_id: s32;
     in_frame: bool;
@@ -168,6 +173,35 @@ Fallback_Chain :: struct {
     tail: G.Font;
 }
 
+/// A face that supplies icons, with its bytes to measure and resize them.
+Icon_Face :: struct {
+    // Borrowed from the fonts and fallback chain of the same `Prepared`.
+    face: usize;
+    data: Font_Data;
+    // The face at `index` sixteenths of the terminal's font size, on demand.
+    fonts: [ICON_STEPS + 1]G.Font;
+    tried: [ICON_STEPS + 1]bool;
+}
+Icon :: struct {
+    cp: u32;
+    bold: bool;
+    // Whether a face has this icon, and its index in `Prepared.icon_faces`.
+    found: bool;
+    source: ssize;
+    // Ink from the glyph origin in physical pixels at the terminal's font size.
+    left: f32;
+    right: f32;
+    measured: bool;
+}
+/// Where an icon goes: the cells it covers, its size in sixteenths, and the
+/// distance from the left edge of its cell to the glyph origin.
+Icon_Fit :: struct {
+    span: s32;
+    step: s32;
+    offset: f32;
+}
+ICON_STEPS :: 16;
+
 Prepared :: struct {
     changed: bool;
     family: str;
@@ -194,6 +228,9 @@ Prepared :: struct {
     fallback_families: [..]str;
     // Terminal, 16-DIP label, and 13-DIP chrome fallbacks are loaded on demand.
     fallback: [3]Fallback_Chain;
+    icon_faces: [..]Icon_Face;
+    // Direct-mapped by codepoint, like `Font_Face.checked`.
+    icons: [128]Icon;
 }
 
 // Bounds the faces a chain loads for individual characters.
@@ -355,6 +392,12 @@ discard :: (prepared: *Prepared) {
         chain.faces.free();
         chain.missing.free();
     }
+    for i: 0..prepared.icon_faces.count {
+        source := &prepared.icon_faces[i];
+        for font: source.fonts G.release_font(font);
+        native_free(&source.data);
+    }
+    prepared.icon_faces.free();
     for i: 0..prepared.fallback_families.count prepared.fallback_families[i].free();
     prepared.fallback_families.free();
     prepared.family.free();
@@ -622,6 +665,33 @@ grid_clipped :: (
     );
 }
 
+/// Fits an icon's ink, `left` to `right` from its glyph origin, to its cell. One
+/// that is too wide extends over a blank cell after it, as in other terminals,
+/// and shrinks only when that is not enough. `measured` is false when only the
+/// advance is known: any ink beyond it may then show in the blank cell.
+fit_icon :: (left: f32, right: f32, measured: bool, cell: f32, blank_after: bool) -> Icon_Fit {
+    // Antialiasing may cross the edge by a fraction of a pixel.
+    SLACK :: 0.5;
+    fit: Icon_Fit = .{ .span = 1, .step = ICON_STEPS };
+    if left >= -SLACK && right <= cell + SLACK {
+        if !measured && blank_after fit.span = 2;
+        return fit;
+    }
+    width := right - left;
+    available := cell;
+    if width > cell + SLACK && blank_after {
+        fit.span = 2;
+        available = 2 * cell;
+    }
+    if width > available + SLACK {
+        fit.step = cast(s32)(cast(f32) ICON_STEPS * available / width);
+        if fit.step < 1 fit.step = 1;
+    }
+    ratio := cast(f32) fit.step / cast(f32) ICON_STEPS;
+    fit.offset = (available - width * ratio) * 0.5 - left * ratio;
+    return fit;
+}
+
 /// The facade ensures a readable input frame before calling this when inactive.
 snapshot :: (path: str) -> s32 {
     live := state();
@@ -780,6 +850,12 @@ charset_pattern :: (cp: u32) -> str {
         }
         shift -= 4;
     }
+    // Private-use codepoints mean different things in different fonts: old
+    // Hangul fonts put syllables where Nerd Fonts put icons. Prefer the icons.
+    if private_use(cp) {
+        families := ":family=Symbols Nerd Font:family=Symbols Nerd Font Mono";
+        for i: 0..families.count pattern.push(families[i]);
+    }
     return cast(str) pattern.view();
 }
 
@@ -921,6 +997,8 @@ draw :: (command: Command) {
         draw_stroke(command);
     } else if command.kind == .Powerline {
         draw_powerline(command);
+    } else if command.kind == .Braille {
+        draw_braille(command);
     } else if command.kind == .Image {
         placement := live.image_commands[command.image_index];
         G.set_clip(logical_rect(placement.clip));
@@ -965,9 +1043,37 @@ draw_powerline :: (command: Command) {
     for row: cast(s32) 0..command.height {
         from_edge := row;
         if command.height - row - 1 < from_edge from_edge = command.height - row - 1;
-        extent := cast(f32)(2 * from_edge + 1) * cast(f32) command.width / cast(f32) command.height;
-        if command.cp == 16#e0b0 paint_span(left, left + extent, command.y + row, ink);
-        else                     paint_span(right - extent, right, command.y + row, ink);
+        extent := cast(f32)(2 * from_edge + 1) / cast(f32) command.height;
+        // The rounded caps are half ellipses, the others triangles.
+        if command.cp == 16#e0b4 || command.cp == 16#e0b6
+            extent = sqrt(1 - (1 - extent) * (1 - extent));
+        extent *= cast(f32) command.width;
+        if command.cp == 16#e0b0 || command.cp == 16#e0b4
+            paint_span(left, left + extent, command.y + row, ink);
+        else paint_span(right - extent, right, command.y + row, ink);
+    }
+}
+// Few fonts have Braille patterns, which programs use to plot graphs and draw
+// pictures. Square dots spaced evenly across cell edges join into such lines.
+draw_braille :: (command: Command) {
+    dot := command.width / 4;
+    if command.height / 8 < dot dot = command.height / 8;
+    if dot < 1                  dot = 1;
+    ink := color(command.color);
+    // Dots 1-3 and 4-6 run down the two columns; 7 and 8 were added below.
+    columns: [8]s32 = .[0, 0, 0, 1, 1, 1, 0, 1];
+    rows: [8]s32 = .[0, 1, 2, 0, 1, 2, 3, 3];
+    for i: 0..8 {
+        if ((command.cp >> cast(u32) i) & 1) == 0 continue;
+        left := ((2 * columns[i] + 1) * command.width - 2 * dot) / 4;
+        top := ((2 * rows[i] + 1) * command.height - 4 * dot) / 8;
+        paint_rect(
+            cast(f32)(command.x + left),
+            cast(f32)(command.y + top),
+            cast(f32) dot,
+            cast(f32) dot,
+            ink
+        );
     }
 }
 draw_rounded :: (command: Command) {
@@ -1123,7 +1229,8 @@ draw_cell :: (
     clipped: bool,
     clip: GN.Native_Rect,
     paint_background: bool = true,
-    underline_color: u32 = Colors.UNDERLINE_DEFAULT
+    underline_color: u32 = Colors.UNDERLINE_DEFAULT,
+    blank_after: bool = false
 ) {
     live := state();
     if !live.active || width <= 0 || height <= 0 return;
@@ -1161,7 +1268,9 @@ draw_cell :: (
                 .clip = clip
             }
         );
-    if (cp == 16#e0b0 || cp == 16#e0b2) && (flags & 16) == 0 {
+    if Placeholder.is_cell(cp) {
+        // draw_grid has drawn its part of an image already.
+    } else if (cp == 16#e0b0 || cp == 16#e0b2 || cp == 16#e0b4 || cp == 16#e0b6) && (flags & 16) == 0 {
         emit(
             .{
                 .kind = .Powerline,
@@ -1175,6 +1284,36 @@ draw_cell :: (
                 .clip = bounds
             }
         );
+    } else if cp >= 16#2800 && cp <= 16#28ff && (flags & 16) == 0 {
+        // The first pattern, U+2800, has no dots: it is a blank.
+        if cp != 16#2800
+            emit(
+                .{
+                    .kind = .Braille,
+                    .x = x,
+                    .y = y,
+                    .width = width,
+                    .height = height,
+                    .color = fg,
+                    .cp = cp,
+                    .clipped = true,
+                    .clip = bounds
+                }
+            );
+    } else if shows_icon(cp, flags) && draw_icon(
+        x,
+        y,
+        width,
+        height,
+        cp,
+        fg,
+        (flags & 1) != 0,
+        blank_after,
+        0,
+        clipped,
+        clip
+    ) {
+        // Drawn at a size that fits; without a font for it, fall through.
     } else if cp != 0 && cp != 32 && (flags & 16) == 0 {
         font := live.current.regular;
         if (flags & 1) != 0 font = live.current.bold;
@@ -1218,6 +1357,126 @@ draw_cell :: (
                 .clip = clip
             }
         );
+}
+
+private_use :: (cp: u32) -> bool {
+    return (cp >= 16#e000 && cp <= 16#f8ff) || (cp >= 16#f0000 && cp <= 16#10ffff);
+}
+/// Icons may be wider than a cell. Powerline separators are private-use too,
+/// but have to meet the edges of exactly their own cell.
+shows_icon :: (cp: u32, flags: u32) -> bool {
+    return private_use(cp) && !(cp >= 16#e0b0 && cp <= 16#e0bf) &&
+        (flags & (16 | Terminal.CELL_EMOJI_STYLE)) == 0;
+}
+blank_cell :: (cell: Types.Render_Cell) -> bool {
+    return (cell.codepoint == 0 || cell.codepoint == 32) && (cell.flags & (8 | 16)) == 0;
+}
+
+icon_for :: (cp: u32, bold: bool) -> *Icon {
+    live := state();
+    icon := &live.current.icons[cp % 128];
+    if icon.cp == cp && icon.bold == bold return icon;
+    icon.* = .{ .cp = cp, .bold = bold };
+    font := live.current.regular;
+    face := live.current.regular_face.face;
+    if bold {
+        font = live.current.bold;
+        face = live.current.bold_face.face;
+    }
+    ensure_glyph_font(font, cp);
+    if !native_has_glyph(face, cp) {
+        face = 0;
+        for candidate: live.current.fallback[0].faces if native_has_glyph(candidate, cp) {
+            face = candidate;
+            break;
+        }
+    }
+    if face == 0 return icon;
+    index: ssize;
+    while index < live.current.icon_faces.count && live.current.icon_faces[index].face != face
+        index += 1;
+    if index == live.current.icon_faces.count {
+        added: Icon_Face;
+        added.face = face;
+        _ := native_face_data(face, &added.data);
+        live.current.icon_faces.push(added);
+    }
+    data := &live.current.icon_faces[index].data;
+    if data.bytes <= 0 || data.units <= 0 return icon;
+    ink := Glyph_Font.glyph_ink(data, native_glyph_index(face, cp));
+    pixels := cast(f32) live.current.size * live.current.scale / cast(f32) data.units;
+    icon.found = true;
+    icon.source = index;
+    icon.left = cast(f32) ink.left * pixels;
+    icon.right = cast(f32) ink.right * pixels;
+    icon.measured = ink.measured;
+    return icon;
+}
+
+icon_font :: (source: *Icon_Face, step: s32) -> G.Font {
+    if !source.tried[step] {
+        source.tried[step] = true;
+        live := state();
+        data := &source.data;
+        height := cast(f32) live.current.size * cast(f32)(data.ascent + data.descent) /
+            cast(f32) data.units;
+        source.fonts[step] = G.font_from_bytes(
+            bytes_view(data.data, cast(ssize) data.bytes),
+            height * cast(f32) step / cast(f32) ICON_STEPS,
+            live.current.scale
+        );
+    }
+    return source.fonts[step];
+}
+
+// Draws the part of an icon that lies in its own cell (part 0) or in the blank
+// cell after it (part 1), so each can take its cell's selection or cursor ink.
+// Returns false when no font can draw the icon.
+draw_icon :: (
+    x: s32,
+    y: s32,
+    width: s32,
+    height: s32,
+    cp: u32,
+    ink: u32,
+    bold: bool,
+    blank_after: bool,
+    part: s32,
+    clipped: bool,
+    clip: GN.Native_Rect
+) -> bool {
+    live := state();
+    icon := icon_for(cp, bold);
+    if !icon.found return false;
+    fit := fit_icon(icon.left, icon.right, icon.measured, cast(f32) width, blank_after);
+    font := icon_font(&live.current.icon_faces[icon.source], fit.step);
+    if !G.font_valid(font) return false;
+    if part >= fit.span    return true;
+    bounds: GN.Native_Rect = .{
+        cast(f32)(x + part * width),
+        cast(f32) y,
+        cast(f32) width,
+        cast(f32) height
+    };
+    if clipped bounds = intersect(bounds, clip);
+    if bounds.width <= 0 || bounds.height <= 0 return true;
+    // Center the icon font's own line box: its ascent differs from the text
+    // font's. Gui rounds glyph origins down, so add half a pixel to round.
+    emit(
+        .{
+            .kind = .Glyph,
+            .x = x,
+            .y = y,
+            .color = ink,
+            .cp = cp,
+            .font = font,
+            .offset_x = fit.offset + 0.5,
+            .offset_y = (cast(f32) height - G.font_height(font) * live.current.scale) * 0.5 + 0.5,
+            .clipped = true,
+            .clip = bounds
+        }
+    );
+    return true;
 }
 
 clear_shape_cache :: () {
@@ -1466,27 +1725,39 @@ discard_unused_textures :: () -> bool {
 
 image_texture :: (view: *Kitty.View) -> G.Texture {
     live := state();
-    for i: 0..live.image_textures.count {
-        if live.image_textures[i].token == view.token {
-            live.image_textures[i].in_frame = true;
-            return live.image_textures[i].texture;
-        }
-    }
-    length := cast(ssize) view.width * cast(ssize) view.height * 4;
     // A placement may enlarge a single pixel cropped from the middle of an
-    // image. Point sampling keeps neighboring pixels outside that crop.
+    // image. Point sampling keeps neighboring pixels outside that crop. A whole
+    // image has none, and shrinking it that way would skip some of its pixels.
+    smooth := view.sw == view.width && view.sh == view.height &&
+        (view.dw < view.sw || view.dh < view.sh);
+    length := cast(ssize) view.width * cast(ssize) view.height * 4;
     pixels := bytes_view(view.rgba, length);
-    texture := G.create_texture(view.width, view.height, pixels, .Nearest);
+    for i: 0..live.image_textures.count {
+        cached := &live.image_textures[i];
+        if cached.source != view.source || cached.smooth != smooth continue;
+        // The next frame of an animation takes the place of the last.
+        if cached.token != view.token {
+            if !G.update_texture(cached.texture, pixels) continue;
+            cached.token = view.token;
+        }
+        cached.in_frame = true;
+        return cached.texture;
+    }
+    flags: G.Texture_Flags = .Nearest;
+    if smooth flags = .None;
+    texture := G.create_texture(view.width, view.height, pixels, flags);
     // Replacements and tab switches can exhaust Gui's texture slots while
     // unused textures from the preceding frame still reside in the cache.
     if !G.texture_valid(texture) && discard_unused_textures()
-        texture = G.create_texture(view.width, view.height, pixels, .Nearest);
+        texture = G.create_texture(view.width, view.height, pixels, flags);
     if !G.texture_valid(texture) && Emoji_Render.release_textures()
-        texture = G.create_texture(view.width, view.height, pixels, .Nearest);
+        texture = G.create_texture(view.width, view.height, pixels, flags);
     if G.texture_valid(texture) {
         live.image_textures.push(
             .{
+                .source = view.source,
                 .token = view.token,
+                .smooth = smooth,
                 .texture = texture,
                 .in_frame = true,
                 .context_id = live.current_context
@@ -1558,6 +1829,92 @@ prepare_images :: (
     return layers;
 }
 
+placeholder_tile :: (cell: Types.Render_Cell, left: Placeholder.Tile) -> Placeholder.Tile {
+    return Terminal.placeholder_tile(
+        cell.codepoint,
+        cell.fg,
+        cell.flags,
+        cell.underline_color,
+        left
+    );
+}
+
+// Queues the images that Unicode placeholders show, one strip for every run of
+// neighboring cells. Each strip draws the whole image, clipped to those cells.
+prepare_placeholders :: (
+    graphics: ?*Kitty.Store,
+    x: s32,
+    y: s32,
+    cols: s32,
+    rows: s32,
+    cw: s32,
+    ch: s32,
+    cells: [*]const Types.Render_Cell,
+    viewport: GN.Native_Rect
+) {
+    live := state();
+    #pattern ?store := graphics else {
+        return;
+    }
+    if Kitty.virtual_count(store) == 0 return;
+    for yi: 0..rows {
+        row := cast(s32) yi;
+        column: s32;
+        left: Placeholder.Tile;
+        while column < cols {
+            cell := cells[row * cols + column];
+            if !Placeholder.is_cell(cell.codepoint) {
+                left = .{};
+                column += 1;
+                continue;
+            }
+            first := placeholder_tile(cell, left);
+            start := column;
+            left = first;
+            column += 1;
+            while column < cols && Placeholder.is_cell(cells[row * cols + column].codepoint) {
+                next := placeholder_tile(cells[row * cols + column], left);
+                if next.image != first.image || next.placement != first.placement ||
+                   next.row != first.row || next.column != left.column + 1
+                    break;
+                left = next;
+                column += 1;
+            }
+            view: Kitty.View;
+            if !Kitty.virtual_view(store, first.image, first.placement, cw, ch, &view) continue;
+            destination: GN.Native_Rect = .{
+                cast(f32)(x + (start - first.column) * cw + view.dx),
+                cast(f32)(y + (row - first.row) * ch + view.dy),
+                cast(f32) view.dw,
+                cast(f32) view.dh
+            };
+            strip: GN.Native_Rect = .{
+                cast(f32)(x + start * cw),
+                cast(f32)(y + row * ch),
+                cast(f32)((column - start) * cw),
+                cast(f32) ch
+            };
+            bounds := intersect(intersect(destination, strip), viewport);
+            if bounds.width <= 0 || bounds.height <= 0 continue;
+            texture := image_texture(&view);
+            if !G.texture_valid(texture) continue;
+            live.image_commands.push(
+                .{
+                    .texture = texture,
+                    .clip = bounds,
+                    .destination = destination,
+                    .source = .{
+                        cast(f32) view.sx,
+                        cast(f32) view.sy,
+                        cast(f32) view.sw,
+                        cast(f32) view.sh
+                    }
+                }
+            );
+        }
+    }
+}
+
 draw_images :: (first: ssize, end: ssize) {
     for i: first..end emit(.{ .kind = .Image, .image_index = i });
 }
@@ -1594,6 +1951,8 @@ draw_grid :: (
     };
     if clipped viewport = intersect(viewport, clip);
     layers := prepare_images(graphics, view_offset, x, y, cw, ch, viewport);
+    prepare_placeholders(graphics, x, y, cols, rows, cw, ch, cells, viewport);
+    placeholders_end := live.image_commands.count;
     deep_images := layers.above_background > layers.first;
     // With deeply negative z, only cells with explicit backgrounds cover
     // the image. Paint default backgrounds first, then those placements.
@@ -1628,6 +1987,7 @@ draw_grid :: (
         if deep_images && pass == 0 draw_images(layers.first, layers.above_background);
     }
     draw_images(layers.above_background, layers.above_text);
+    draw_images(layers.end, placeholders_end);
     shaped_cursor: bool;
     for yi: 0..rows {
         row := cast(s32) yi;
@@ -1666,6 +2026,9 @@ draw_grid :: (
                 value := cells[row * cols + column];
                 span: s32 = 1;
                 if (value.flags & 8) != 0 && column + 1 < cols span = 2;
+                blank_after := span == 1 && column + 1 < cols && blank_cell(
+                    cells[row * cols + column + 1]
+                );
                 draw_cell(
                     x + column * cw,
                     y + row * ch,
@@ -1679,8 +2042,28 @@ draw_grid :: (
                     clipped,
                     clip,
                     false,
-                    value.underline_color
+                    value.underline_color,
+                    blank_after
                 );
+                if blank_after && shows_icon(value.codepoint, value.flags) {
+                    ink := value.fg;
+                    if (value.flags & 4) != 0 ink = value.bg;
+                    if (cells[row * cols + column + 1].flags & 16#80000000) != 0
+                        ink = live.selected_fg;
+                    _ := draw_icon(
+                        x + column * cw,
+                        y + row * ch,
+                        cw,
+                        ch,
+                        value.codepoint,
+                        ink,
+                        (value.flags & 1) != 0,
+                        true,
+                        1,
+                        clipped,
+                        clip
+                    );
+                }
                 column += span;
             }
         }
@@ -1709,8 +2092,27 @@ draw_grid :: (
                     clipped,
                     clip,
                     true,
-                    c.underline_color
+                    c.underline_color,
+                    span == 1 && column + 1 < cols && blank_cell(cells[cursor_y * cols + column + 1])
                 );
+            // The cursor block covered the part of an icon that reaches here.
+            if column > 0 && blank_cell(c) {
+                before := cells[cursor_y * cols + column - 1];
+                if shows_icon(before.codepoint, before.flags)
+                    _ := draw_icon(
+                        x + (column - 1) * cw,
+                        y + cursor_y * ch,
+                        cw,
+                        ch,
+                        before.codepoint,
+                        live.cursor_ink,
+                        (before.flags & 1) != 0,
+                        true,
+                        1,
+                        clipped,
+                        clip
+                    );
+            }
         } else {
             left := x + column * cw;
             top := y + cursor_y * ch;

@@ -1,5 +1,5 @@
 //! std.Gui ordered input adapted to the terminal's stable event vocabulary.
-G :: #import "Gui";
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
 T :: #import "platform_types.glo";
 N :: #import "native.glo";
 #if OUT.os == .Windows {

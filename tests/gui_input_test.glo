@@ -1,12 +1,12 @@
 //! Ordered std.Gui events retain terminal shortcuts, text, VT controls and drag state.
-G :: #import "Gui";
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
 I :: #import "../src/gui_input.glo";
 T :: #import "../src/platform_types.glo";
 N :: #import "../src/native.glo";
 #import "Io";
 
 // Keypad plus: a Windows set-1 scancode, or on Linux an X11 keycode (evdev 78 + 8),
-// which GLFW reports when no Wayland window is open.
+// which Gui reports when no Wayland window is open.
 #if OUT.os == .Windows {
     KEYPAD_PLUS_SCANCODE :: 16#4e;
 } else {

@@ -1,0 +1,479 @@
+//! Frames of images: loading, composition, playback and deletion, and images
+//! whose pixels number colors of the terminal.
+#import "Format";
+#import "Io";
+T :: #import "../src/terminal.glo";
+K :: #import "../src/kitty_store.glo";
+
+check :: (ok: bool, message: str) {
+    if !ok {
+        print("FAIL: {}\n", message);
+        exit(1);
+    }
+}
+send :: (t: *T.Terminal, command: str) {
+    T.feed(t, tprint("\x1b_G{}\x1b\\", command));
+}
+expect :: (t: *T.Terminal, command: str, reply: str) {
+    send(t, command);
+    actual := cast(str) t.replies.view();
+    full := "";
+    if reply != "" full = tprint("\x1b_G{}\x1b\\", reply);
+    if actual != full {
+        print("FAIL: '{}': expected '{}', got '{}'\n", command, full, actual);
+        exit(1);
+    }
+    t.replies.clear();
+}
+// Rejected with this status, whatever the message.
+refuse :: (t: *T.Terminal, command: str, status: str) {
+    send(t, command);
+    actual := cast(str) t.replies.view();
+    if !actual.contains(tprint(";{}:", status)) {
+        print("FAIL: '{}': expected {}, got '{}'\n", command, status, actual);
+        exit(1);
+    }
+    t.replies.clear();
+}
+view :: (t: *T.Terminal) -> K.View {
+    v: K.View;
+    check(K.view(&t.graphics, 0, 8, 16, 0, &v), "a visible placement");
+    return v;
+}
+// The visible pixels as one letter each.
+picture :: (t: *T.Terminal, expected: str, message: str) {
+    v := view(t);
+    actual: [64]u8;
+    count := cast(ssize) v.width * cast(ssize) v.height;
+    for i: 0..count {
+        r := v.rgba[i * 4];
+        g := v.rgba[i * 4 + 1];
+        b := v.rgba[i * 4 + 2];
+        a := v.rgba[i * 4 + 3];
+        letter: u8 = #char "?";
+        if      a == 0                           letter = #char ".";
+        else if a != 255                         letter = #char "~";
+        else if r == 255 && g == 0 && b == 0     letter = #char "R";
+        else if r == 0 && g == 255 && b == 0     letter = #char "G";
+        else if r == 0 && g == 0 && b == 255     letter = #char "B";
+        else if r == 255 && g == 255 && b == 255 letter = #char "W";
+        else if r == 0 && g == 0 && b == 0       letter = #char "K";
+        actual[i] = letter;
+    }
+    if cast(str) actual[..count] != expected {
+        print("FAIL: {}: expected {}, got {}\n", message, expected, cast(str) actual[..count]);
+        exit(1);
+    }
+}
+start :: (t: *T.Terminal) {
+    T.init(t, 20, 6, 20, 16#ffffff, 0);
+    T.set_cell_size(t, 8, 16);
+    // Two by two red pixels.
+    expect(t, "a=T,i=1,p=1,f=24,s=2,v=2,C=1;/wAA/wAA/wAA/wAA", "i=1,p=1;OK");
+}
+used :: (t: *T.Terminal) -> ssize {
+    return t.graphics.screens[0].frame_bytes;
+}
+
+RED :: "/wAA";
+GREEN :: "AP8A";
+BLUE :: "AAD/";
+
+loading :: () {
+    t: T.Terminal;
+    start(&t);
+    defer T.release(&t);
+    refuse(&t, tprint("a=f,i=9,f=24,s=1,v=1;{}", GREEN), "ENOENT");
+    expect(&t, tprint("a=f,i=1,f=24,s=1,v=1;{}", GREEN), "i=1,r=2;OK");
+    picture(&t, "RRRR", "a new frame does not show itself");
+    expect(&t, "a=a,i=1,c=2", "");
+    picture(&t, "G...", "without a base, the rest is transparent");
+    expect(&t, tprint("a=f,i=1,c=1,x=1,y=1,f=24,s=1,v=1;{}", BLUE), "i=1,r=3;OK");
+    expect(&t, "a=a,i=1,c=3", "");
+    picture(&t, "RRRB", "a rectangle over a base frame");
+    expect(&t, tprint("a=f,i=1,Y=65535,y=1,f=24,s=2,v=1;{}{}", GREEN, GREEN), "i=1,r=4;OK");
+    expect(&t, "a=a,i=1,c=4", "");
+    picture(&t, "BBGG", "a background color");
+    // A change of a frame stays out of the frames that began as its copy.
+    expect(&t, tprint("a=f,i=1,r=1,f=24,s=1,v=1;{}", BLUE), "i=1,r=1;OK");
+    expect(&t, "a=a,i=1,c=3", "");
+    picture(&t, "RRRB", "a copy keeps its pixels");
+    expect(&t, "a=a,i=1,c=1", "");
+    picture(&t, "BRRR", "an edited frame");
+    before := view(&t).token;
+    expect(&t, tprint("a=f,i=1,r=1,x=1,f=24,s=1,v=1;{}", GREEN), "i=1,r=1;OK");
+    check(view(&t).token != before, "editing the visible frame changes its pixels");
+    picture(&t, "BGRR", "an edit of the visible frame");
+    // Beyond the last frame, r adds one. Parts outside the image are dropped.
+    expect(
+        &t,
+        tprint("a=f,i=1,r=99,c=1,x=1,y=1,f=24,s=2,v=2;{}{}{}{}", BLUE, GREEN, GREEN, GREEN),
+        "i=1,r=5;OK"
+    );
+    expect(&t, "a=a,i=1,c=5", "");
+    picture(&t, "BGRB", "a rectangle that reaches over the edge");
+    refuse(&t, tprint("a=f,i=1,c=9,f=24,s=1,v=1;{}", GREEN), "EINVAL");
+    refuse(&t, tprint("a=f,i=1,f=24,s=3,v=1;{}{}{}", GREEN, GREEN, GREEN), "EINVAL");
+    refuse(&t, tprint("a=f,i=1,f=24,s=2,v=1;{}", GREEN), "EINVAL");
+    refuse(&t, "a=f,i=1,f=8,s=1,v=1;AA==", "EINVAL");
+    // Half transparent green over red, and in place of it.
+    expect(&t, "a=f,i=1,Y=4278190335,f=32,s=1,v=1;AP8AgA==", "i=1,r=6;OK");
+    expect(&t, "a=a,i=1,c=6", "");
+    v := view(&t);
+    check(v.rgba[0] == 127 && v.rgba[1] == 128 && v.rgba[2] == 0 && v.rgba[3] == 255, "blending");
+    expect(&t, "a=f,i=1,Y=4278190335,X=1,f=32,s=1,v=1;AP8AgA==", "i=1,r=7;OK");
+    expect(&t, "a=a,i=1,c=7", "");
+    v = view(&t);
+    check(v.rgba[0] == 0 && v.rgba[1] == 255 && v.rgba[3] == 128 && v.rgba[4] == 255, "replacing");
+    // Chunks of a frame say a=f, but older clients leave it out.
+    expect(&t, tprint("a=f,i=1,f=24,s=2,v=1,m=1;{}", GREEN), "");
+    expect(&t, tprint("a=f,m=0;{}", BLUE), "i=1,r=8;OK");
+    expect(&t, tprint("a=f,i=1,f=24,s=2,v=1,m=1;{}", BLUE), "");
+    expect(&t, tprint("m=0;{}", GREEN), "i=1,r=9;OK");
+    expect(&t, "a=a,i=1,c=8", "");
+    picture(&t, "GB..", "a frame in chunks");
+    expect(&t, tprint("a=t,i=2,f=24,s=2,v=1,m=1;{}", GREEN), "");
+    expect(&t, tprint("a=f,m=0;{}", BLUE), "");
+    refuse(&t, "a=p,i=2", "ENOENT");
+}
+
+// Long chains of frames, each a small change of the one before.
+chains :: () {
+    t: T.Terminal;
+    start(&t);
+    defer T.release(&t);
+    colors := .[GREEN, BLUE, RED];
+    letters := "RRRR".clone();
+    for i: 0..40 {
+        color := i % 3;
+        expect(
+            &t,
+            tprint("a=f,i=1,c={},x={},y={},f=24,s=1,v=1;{}", i + 1, i % 2, i / 2 % 2, colors[color]),
+            tprint("i=1,r={};OK", i + 2)
+        );
+        next := tprint("{}{}{}", letters[..(i % 4)], "GBR"[color..color + 1], letters[i % 4 + 1..]);
+        expect(&t, tprint("a=a,i=1,c={}", i + 2), "");
+        picture(&t, next, "a long chain of frames");
+        letters = next;
+    }
+    // Remove frames in the middle of the chain, and the first.
+    for 0..20 expect(&t, "a=d,d=f,i=1,r=10", "");
+    expect(&t, "a=a,i=1,c=21", "");
+    picture(&t, letters, "the last frame after others went");
+    for 0..19 expect(&t, "a=d,d=f,i=1", "");
+    picture(&t, letters, "the last frame as the second");
+    expect(&t, "a=d,d=f,i=1", "");
+    picture(&t, letters, "the last frame as the first");
+    check(used(&t) == 0 && t.graphics.screens[0].bytes == 16, "deleted frames free their storage");
+    expect(&t, "a=d,d=f,i=1", "");
+    picture(&t, letters, "the only frame stays");
+    expect(&t, "a=d,d=F,i=1", "");
+    check(
+        K.count(&t.graphics) == 0 && t.graphics.screens[0].bytes == 0,
+        "d=F deletes the image with its only frame"
+    );
+}
+
+composing :: () {
+    t: T.Terminal;
+    start(&t);
+    defer T.release(&t);
+    expect(&t, tprint("a=f,i=1,f=24,s=2,v=2;{}{}{}{}", GREEN, BLUE, BLUE, GREEN), "i=1,r=2;OK");
+    expect(&t, "a=c,i=1,r=2,c=1,w=1,h=1,X=1,Y=0,x=0,y=1", "i=1;OK");
+    picture(&t, "RRBR", "copy a rectangle from another frame");
+    expect(&t, "a=c,i=1,r=1,c=1,w=1,h=1,Y=1,x=1", "i=1;OK");
+    picture(&t, "RBBR", "copy within a frame");
+    refuse(&t, "a=c,i=1,r=1,c=1,w=2,h=1,X=0", "EINVAL");
+    refuse(&t, "a=c,i=1,r=1,c=1", "EINVAL");
+    refuse(&t, "a=c,i=1,r=2,c=1,x=1", "EINVAL");
+    refuse(&t, "a=c,i=1,r=2,c=1,w=1,h=1,X=2", "EINVAL");
+    refuse(&t, "a=c,i=1,r=2,c=1,w=4294967295", "EINVAL");
+    refuse(&t, "a=c,i=1,r=3,c=1", "ENOENT");
+    refuse(&t, "a=c,i=1,r=2", "ENOENT");
+    refuse(&t, "a=c,i=5,r=2,c=1", "ENOENT");
+    expect(&t, "a=f,i=1,f=32,s=1,v=1;AAAAAA==", "i=1,r=3;OK");
+    expect(&t, "a=c,i=1,r=3,c=1,w=1,h=1", "i=1;OK");
+    picture(&t, "RBBR", "transparent pixels change nothing");
+    expect(&t, "a=c,i=1,r=3,c=1,w=1,h=1,C=1", "i=1;OK");
+    picture(&t, ".BBR", "C=1 copies transparent pixels too");
+    expect(&t, "a=c,i=1,r=2,c=1", "i=1;OK");
+    picture(&t, "GBBG", "copy a whole frame");
+}
+
+// Steps the clock and names the frame that shows.
+at :: (t: *T.Terminal, now: u64, expected: str, wait: s64) {
+    changed: bool;
+    actual := T.animate_images(t, now, &changed);
+    picture(t, expected, tprint("at {} ms", now));
+    if actual != wait {
+        print("FAIL: at {} ms: wait {}, not {}\n", now, wait, actual);
+        exit(1);
+    }
+}
+
+playing :: () {
+    t: T.Terminal;
+    start(&t);
+    defer T.release(&t);
+    fill := tprint("a=f,i=1,f=24,s=2,v=2,z=50;{}{}{}{}", GREEN, GREEN, GREEN, GREEN);
+    expect(&t, fill, "i=1,r=2;OK");
+    at(&t, 1000, "RRRR", -1);
+    expect(&t, "a=a,i=1,r=1,z=30,s=3,v=1", "");
+    at(&t, 5000, "RRRR", 30);
+    at(&t, 5029, "RRRR", 1);
+    at(&t, 5030, "GGGG", 50);
+    // Late: the time lost is made up.
+    at(&t, 5090, "RRRR", 20);
+    at(&t, 5111, "GGGG", 49);
+    // A long pause is not.
+    at(&t, 90000, "RRRR", 30);
+    expect(&t, "a=a,i=1,s=1", "");
+    at(&t, 90100, "RRRR", -1);
+
+    // A frame without gap is only a base for others.
+    expect(&t, tprint("a=f,i=1,z=-1,f=24,s=2,v=2;{}{}{}{}", BLUE, BLUE, BLUE, BLUE), "i=1,r=3;OK");
+    expect(&t, "a=a,i=1,s=3,v=3", "");
+    at(&t, 100000, "RRRR", 30);
+    at(&t, 100030, "GGGG", 50);
+    at(&t, 100080, "RRRR", 30);
+    at(&t, 100110, "GGGG", 50);
+    // v=3 plays twice, then the last frame stays.
+    at(&t, 100160, "GGGG", -1);
+    at(&t, 200000, "GGGG", -1);
+
+    // s=2 waits for more after the last frame.
+    expect(&t, "a=a,i=1,s=1,c=1,v=1", "");
+    expect(&t, "a=a,i=1,s=2", "");
+    at(&t, 300000, "RRRR", 30);
+    at(&t, 300030, "GGGG", 50);
+    at(&t, 300100, "GGGG", -1);
+    white := "////";
+    expect(
+        &t,
+        tprint("a=f,i=1,z=20,f=24,s=2,v=2;{}{}{}{}", white, white, white, white),
+        "i=1,r=4;OK"
+    );
+    at(&t, 300110, "WWWW", 20);
+    expect(&t, "a=a,i=1,s=3", "");
+    at(&t, 300130, "RRRR", 30);
+
+    // Images out of view do not play.
+    T.feed(&t, "\x1b[6;1H\n\n");
+    at(&t, 300200, "RRRR", -1);
+    T.scroll_view(&t, 2);
+    changed: bool;
+    check(T.animate_images(&t, 300210, &changed) > 0 && changed, "an image back in view plays on");
+    T.scroll_view(&t, -2);
+    // Nor do those without a placement.
+    send(&t, "a=d,d=i,i=1");
+    check(T.animate_images(&t, 300300, &changed) == -1, "an image without placement does not play");
+
+    // Only frames without gap: nothing to play.
+    expect(&t, tprint("a=T,i=2,f=24,s=1,v=1,C=1;{}", RED), "i=2;OK");
+    expect(&t, tprint("a=f,i=2,z=-1,f=24,s=1,v=1;{}", GREEN), "i=2,r=2;OK");
+    expect(&t, "a=a,i=2,s=3", "");
+    check(T.animate_images(&t, 400000, &changed) == -1, "an animation without time does not play");
+    refuse(&t, "a=a,i=77,s=3", "ENOENT");
+    expect(&t, "a=a,i=2,c=9,r=9,z=5", "");
+}
+
+deleting :: () {
+    t: T.Terminal;
+    start(&t);
+    defer T.release(&t);
+    expect(&t, tprint("a=f,i=1,f=24,s=2,v=2;{}{}{}{}", GREEN, GREEN, GREEN, GREEN), "i=1,r=2;OK");
+    expect(&t, tprint("a=f,i=1,f=24,s=2,v=2;{}{}{}{}", BLUE, BLUE, BLUE, BLUE), "i=1,r=3;OK");
+    expect(&t, "a=a,i=1,c=2", "");
+    expect(&t, "a=d,d=f,i=1,r=1", "");
+    picture(&t, "GGGG", "deleting an earlier frame keeps the current one");
+    expect(&t, "a=d,d=f,i=1,r=1", "");
+    picture(&t, "BBBB", "after the current frame, the next one shows");
+    check(used(&t) == 0, "storage of deleted frames");
+    // A replaced image starts without frames.
+    expect(&t, tprint("a=f,i=1,f=24,s=1,v=1;{}", GREEN), "i=1,r=2;OK");
+    check(used(&t) == 4, "storage of a small frame");
+    expect(&t, "a=T,i=1,p=1,f=24,s=2,v=2,C=1;/wAA/wAA/wAA/wAA", "i=1,p=1;OK");
+    check(used(&t) == 0, "a replaced image frees its frames");
+    refuse(&t, "a=c,i=1,r=1,c=2", "ENOENT");
+    T.feed(&t, "\x1bc");
+    check(used(&t) == 0 && t.graphics.screens[0].bytes == 0, "reset frees all images");
+}
+
+// Frames share a limit, and make room at the cost of images not shown.
+limits :: () {
+    t: T.Terminal;
+    T.init(&t, 20, 6, 20, 16#ffffff, 0);
+    defer T.release(&t);
+    // 2048 by 2048 transparent pixels, compressed: 16 MiB each.
+    size :: "f=32,s=2048,v=2048,o=z";
+    data: [..]u8;
+    defer data.reset();
+    zeros(&data);
+    large(&t, tprint("a=t,i=1,{}", size), &data, "i=1;OK");
+    large(&t, tprint("a=T,i=2,{}", size), &data, "i=2;OK");
+    for i: 0..8 large(&t, tprint("a=f,i=1,X=1,{}", size), &data, tprint("i=1,r={};OK", i + 2));
+    for i: 0..8 large(&t, tprint("a=f,i=2,X=1,{}", size), &data, tprint("i=2,r={};OK", i + 2));
+    check(used(&t) == 256 * 1024 * 1024, "frames up to the limit");
+    large(&t, tprint("a=f,i=2,X=1,{}", size), &data, "i=2,r=10;OK");
+    refuse(&t, "a=p,i=1", "ENOENT");
+    check(used(&t) == 9 * 16 * 1024 * 1024, "an image not shown made room");
+    for i: 0..7 large(&t, tprint("a=f,i=2,X=1,{}", size), &data, tprint("i=2,r={};OK", i + 11));
+    refuse(&t, "a=f,i=2,f=24,s=1,v=1;/wAA", "ENOSPC");
+    refuse(&t, "a=c,i=2,r=2,c=1,w=1,h=1", "ENOSPC");
+}
+large :: (t: *T.Terminal, keys: str, data: *[..]u8, reply: str) {
+    text := cast(str) data.view();
+    at: ssize;
+    first := true;
+    while at < text.count {
+        end := at + 4096;
+        if end > text.count end = text.count;
+        more := 1;
+        if end == text.count more = 0;
+        if first T.feed(t, tprint("\x1b_G{},m={};", keys, more));
+        else     T.feed(t, tprint("\x1b_Gm={};", more));
+        T.feed(t, text[at..end]);
+        T.feed(t, "\x1b\\");
+        first = false;
+        at = end;
+    }
+    actual := cast(str) t.replies.view();
+    if actual != tprint("\x1b_G{}\x1b\\", reply) {
+        print("FAIL: '{}': expected '{}', got '{}'\n", keys, reply, actual);
+        exit(1);
+    }
+    t.replies.clear();
+}
+// zlib data of 16 MiB of zeros in stored form would be as large. A run of the
+// longest matches, by hand: a literal zero, then matches of 258 at distance 1.
+zeros :: (out: *[..]u8) {
+    bytes: [..]u8;
+    defer bytes.reset();
+    bytes.push(16#78);
+    bytes.push(16#01);
+    bits: u64;
+    count: u32;
+    put :: (bytes: *[..]u8, bits: *u64, count: *u32, value: u32, width: u32) {
+        bits.* |= cast(u64) value << cast(u64) count.*;
+        count.* += width;
+        while count.* >= 8 {
+            bytes.push(cast(u8)(bits.* & 255));
+            bits.* >>= 8;
+            count.* -= 8;
+        }
+    }
+    // Final block with fixed codes. Codes go in with their top bit first.
+    put(&bytes, &bits, &count, 3, 3);
+    put(&bytes, &bits, &count, 16#0c, 8); // literal 0: 00110000
+    total: ssize = 16 * 1024 * 1024 - 1;
+    while total >= 258 {
+        put(&bytes, &bits, &count, 16#a3, 8); // length 258: code 285, 11000101
+        put(&bytes, &bits, &count, 0, 5); // distance 1
+        total -= 258;
+    }
+    while total > 0 {
+        put(&bytes, &bits, &count, 16#0c, 8);
+        total -= 1;
+    }
+    put(&bytes, &bits, &count, 0, 7); // end of block
+    if count > 0 put(&bytes, &bits, &count, 0, 8 - count);
+    // Adler-32 of zeros: 1 below, and the length modulo 65521 above.
+    high := cast(u32)((16 * 1024 * 1024) % 65521);
+    bytes.push(cast(u8)(high >> 8));
+    bytes.push(cast(u8)(high & 255));
+    bytes.push(0);
+    bytes.push(1);
+    letters := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    at: ssize;
+    while at < bytes.count {
+        group: u32;
+        for i: 0..3 {
+            group <<= 8;
+            if at + i < bytes.count group |= cast(u32) bytes[at + i];
+        }
+        for i: 0..4 {
+            digit := letters[(group >> cast(u32)(18 - 6 * i)) & 63];
+            if at + i > bytes.count digit = #char "=";
+            out.push(digit);
+        }
+        at += 3;
+    }
+}
+
+indexed :: () {
+    t: T.Terminal;
+    T.init(&t, 20, 6, 20, 16#ffffff, 16#0000ff);
+    defer T.release(&t);
+    palette: [16]u32;
+    palette[1] = 16#ff0000;
+    palette[2] = 16#00ff00;
+    T.set_palette(&t, &palette);
+    // Red, green, the default background and foreground, then the cube's white.
+    expect(&t, "a=T,i=1,f=8,s=6,v=1,C=1;AQL4+ecA", "i=1;OK");
+    picture(&t, "RGBWWK", "palette pixels");
+    before := view(&t).token;
+    T.set_default_colors(&t, 16#00ff00, 16#ff0000);
+    picture(&t, "RGRGWK", "indexed images follow the default colors");
+    check(view(&t).token != before, "recolored pixels are new");
+    palette[1] = 16#0000ff;
+    T.set_palette(&t, &palette);
+    picture(&t, "BGRGWK", "indexed images follow the palette");
+    before = view(&t).token;
+    T.set_palette(&t, &palette);
+    check(view(&t).token == before, "the same colors change nothing");
+    // Selection, cursor, link and reserved colors: 250 to 255.
+    T.set_special_colors(&t, .{ 16#ff0000, 16#00ff00, 16#0000ff, 16#ffffff });
+    send(&t, "a=d,d=I,i=1");
+    expect(&t, "a=T,i=1,f=8,s=6,v=1,C=1;+vv8/f7/", "i=1;OK");
+    picture(&t, "RGBWGG", "special colors");
+    T.begin_session(&t);
+    expect(&t, "a=T,i=1,f=8,s=6,v=1,C=1;+vv8/f7/", "i=1;OK");
+    picture(&t, "RGBWGG", "colors stay for a new session");
+    T.feed(&t, "\x1bc");
+    // Index and alpha.
+    expect(&t, "a=T,i=1,f=16,s=3,v=1,C=1;Av8CgAIA", "i=1;OK");
+    picture(&t, "G~.", "palette pixels with alpha");
+    check(view(&t).rgba[7] == 128, "alpha of an indexed pixel");
+    check(t.graphics.screens[0].bytes == 18, "storage of indexed images");
+    refuse(&t, tprint("a=f,i=1,f=24,s=1,v=1;{}", GREEN), "EINVAL");
+    refuse(&t, "a=c,i=1,r=1,c=1", "EINVAL");
+    refuse(&t, "a=t,i=2,f=8,s=2,v=1;AQ==", "EINVAL");
+    refuse(&t, "a=t,i=2,f=8;AQ==", "EINVAL");
+    refuse(&t, "a=t,i=2,f=12,s=1,v=1;AQ==", "ENOTSUP");
+    // Compressed: eight times index 2.
+    expect(&t, "a=T,i=1,f=8,s=8,v=1,o=z,C=1;eNpjYoIAAABQABE=", "i=1;OK");
+    picture(&t, "GGGGGGGG", "compressed palette pixels");
+    send(&t, "a=d,d=I,i=1");
+    check(t.graphics.screens[0].bytes == 0, "indexed images free their storage");
+}
+
+features :: () {
+    t: T.Terminal;
+    start(&t);
+    defer T.release(&t);
+    expect(
+        &t,
+        "a=q,i=5,e=T,f=8,t=s,o=z,P=1,Q=2,H=-3,V=4,N=1",
+        "i=5,e=T,f=8,t=s,o=z,P=1,Q=2,H=-3,V=4;OK"
+    );
+    expect(&t, "a=q,i=5,e=t,f=100,t=t,S=9,O=3,z=3", "i=5,e=t,f=100,t=t,S=9,O=3;OK");
+    expect(&t, "a=q,i=5,e=f,f=8,t=f,c=1,r=2,z=-7,X=1,Y=9", "i=5,e=f,t=f,X=1,Y=9,c=1,r=2,z=-7;OK");
+    expect(&t, "a=q,i=5,e=a,s=3,v=1,r=1,z=40,c=2,C=1", "i=5,e=a,s=3,v=1,c=2,r=1,z=40;OK");
+    expect(&t, "a=q,i=5,e=c,r=1,c=2,C=1,w=3", "i=5,e=c,w=3,c=2,r=1,C=1;OK");
+    expect(&t, "a=q,i=5,e=d,d=F,r=2", "i=5,e=d,r=2,d=F;OK");
+    expect(&t, "a=q,i=5,e=y,r=2", "i=5;OK");
+}
+
+main :: () {
+    loading();
+    chains();
+    composing();
+    playing();
+    deleting();
+    limits();
+    indexed();
+    features();
+    print(
+        "Kitty animation tests passed: frames, chains, composition, playback, limits and indexed colors.\n"
+    );
+}

@@ -1,0 +1,206 @@
+//! Private-use icons are wider than a terminal cell in most fonts. They extend
+//! over a following blank cell, shrink beside text, and never lose their edges.
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+R :: #import "../src/gui_render.glo";
+P :: #import "../src/platform_types.glo";
+#if OUT.os == .Windows {
+    F :: #import "../src/windows_fonts.glo";
+} else {
+    F :: #import "../src/linux_fonts.glo";
+}
+#import "Io";
+#import "Strings/Utf8";
+#import "File_System/File";
+
+BACK: u32 :: 16#203040;
+INK: u32 :: 16#ffffff;
+CURSOR: u32 :: 16#ffcc66;
+SYMBOLS :: "Symbols Nerd Font";
+FOLDER: u32 :: 16#f07b;
+X: s32 :: 16;
+
+check :: (ok: bool, message: str) {
+    if !ok {
+        print("FAIL: {}\n", message);
+        exit(1);
+    }
+}
+little32 :: (bytes: str, at: ssize) -> u32 {
+    return cast(u32) bytes[at] | (cast(u32) bytes[at + 1] << 8) | (cast(u32) bytes[at + 2] << 16) | (
+        cast(u32) bytes[at + 3] << 24
+    );
+}
+pixel :: (bitmap: str, x: s32, y: s32) -> u32 {
+    stride := cast(ssize) little32(bitmap, 18) * 4;
+    offset := cast(ssize) little32(bitmap, 10);
+    return little32(bitmap, offset + cast(ssize) y * stride + cast(ssize) x * 4) & 16#ffffff;
+}
+// Rows of the area holding at least one pixel unlike `background`.
+ink_rows :: (bitmap: str, x: s32, y: s32, width: s32, height: s32, background: u32) -> s32 {
+    count: s32;
+    for row: y..y + height {
+        for column: x..x + width if pixel(bitmap, column, row) != background {
+            count += 1;
+            break;
+        }
+    }
+    return count;
+}
+
+near :: (a: f32, b: f32) -> bool {
+    return a - b < 0.01 && b - a < 0.01;
+}
+
+check_fit :: () {
+    fit := R.fit_icon(1, 7, true, 8, true);
+    check(
+        fit.span == 1 && fit.step == R.ICON_STEPS && near(fit.offset, 0),
+        "an icon inside its cell keeps its natural place, even before a blank"
+    );
+    fit = R.fit_icon(0, 13, true, 8, true);
+    check(
+        fit.span == 2 && fit.step == R.ICON_STEPS && near(fit.offset, 1.5),
+        "a wide icon keeps its size, centered over the blank cell after it"
+    );
+    fit = R.fit_icon(0, 13, true, 8, false);
+    check(fit.span == 1 && fit.step < R.ICON_STEPS, "a wide icon beside text shrinks");
+    ratio := cast(f32) fit.step / cast(f32) R.ICON_STEPS;
+    check(
+        fit.offset >= 0 && fit.offset + 13 * ratio <= 8.01,
+        "a shrunken icon lies within its cell"
+    );
+    fit = R.fit_icon(0, 40, true, 8, true);
+    check(
+        fit.span == 2 && fit.offset >= 0 &&
+            fit.offset + 40 * cast(f32) fit.step / cast(f32) R.ICON_STEPS <= 16.01,
+        "an icon wider than two cells shrinks to both"
+    );
+    fit = R.fit_icon(4, 9, true, 8, true);
+    check(
+        fit.span == 1 && fit.step == R.ICON_STEPS && near(fit.offset, -2.5),
+        "a narrow icon with a wide side bearing moves into its cell"
+    );
+    fit = R.fit_icon(0, 8, false, 8, true);
+    check(
+        fit.span == 2 && fit.step == R.ICON_STEPS && near(fit.offset, 0),
+        "ink of unknown extent may show in a following blank cell"
+    );
+    check(R.fit_icon(0, 8, false, 8, false).span == 1, "unknown ink stays out of text cells");
+    check(R.fit_icon(0, 9000, true, 8, false).step == 1, "the smallest size is positive");
+}
+
+row :: (y: s32, codes: []const u32, cw: s32, ch: s32, cursor: s32 = -1) {
+    cells: [8]P.Render_Cell;
+    for i: 0..codes.count cells[i] = .{ codes[i], INK, BACK, 0 };
+    visible: s32;
+    if cursor >= 0 visible = 1;
+    R.grid(
+        X,
+        y,
+        cast(s32) codes.count,
+        1,
+        cw,
+        ch,
+        cast([*]const P.Render_Cell) &cells,
+        cursor,
+        0,
+        visible,
+        CURSOR
+    );
+}
+
+main :: () {
+    check_fit();
+    symbols: usize;
+    matched: bool;
+    installed := F.native_match_face(SYMBOLS, 0, &matched, &symbols) != 0 && matched;
+    defer F.native_release_face(symbols);
+    #if OUT.os != .Windows {
+        if installed {
+            // U+F489 is an old Hangul syllable in some Korean fonts.
+            pattern := ":charset=f489:family=Symbols Nerd Font";
+            preferred: usize;
+            check(
+                F.native_match_face(pattern, 0, &matched, &preferred) != 0 && F.native_has_glyph(preferred, 16#f489),
+                "a charset request with a preferred family finds its codepoint"
+            );
+            defer F.native_release_face(preferred);
+            check(
+                F.native_glyph_index(preferred, 16#f489) == F.native_glyph_index(symbols, 16#f489),
+                "an icon comes from the symbol font"
+            );
+        }
+    }
+
+    window := G.create_window(400, 320, "wst icon renderer test", .Hidden | .High_Dpi);
+    check(G.window_valid(window), "create standard Gui window");
+    defer G.destroy_window(window);
+    R.bind_window(window);
+    defer R.close();
+    prepared: R.Prepared;
+    family := "monospace, Symbols Nerd Font";
+    check(R.prepare(family, 16, G.content_scale(window), &prepared), R.error_message());
+    R.commit(&prepared);
+    R.set_colors(INK, 16#909090, 0);
+    R.set_focus(true);
+    check(G.update_window_events(window), "pump Gui input");
+    check(R.frame_begin(16#112233), "begin Gui render");
+    cw, ch: s32;
+    R.metrics(&cw, &ch);
+    y: [5]s32;
+    for i: 0..5 y[i] = 8 + cast(s32) i * (ch + 8);
+    row(y[0], .[16#e0b6, 32, 16#e0b4], cw, ch);
+    row(y[1], .[FOLDER, 32, 32], cw, ch);
+    row(y[2], .[FOLDER, 120, 32], cw, ch);
+    row(y[3], .[32, 120, 32], cw, ch);
+    row(y[4], .[FOLDER, 32, 32], cw, ch, 1);
+    path := "build/icon_render.bmp";
+    check(R.snapshot(path) != 0, R.error_message());
+    R.frame_end();
+    bitmap: str;
+    if read_file(path, 32 * 1024 * 1024) == {
+    case .Ok(data);
+        bitmap = data;
+    case .Err;
+        check(false, "read the rendered bitmap");
+    }
+    defer bitmap.free();
+
+    middle := y[0] + ch / 2;
+    for line: y[0]..y[0] + ch check(
+        pixel(bitmap, X + cw - 1, line) != BACK && pixel(bitmap, X + 2 * cw, line) != BACK,
+        "rounded caps meet the neighboring segment along the whole cell"
+    );
+    check(
+        pixel(bitmap, X + 1, middle) == INK && pixel(bitmap, X + 3 * cw - 2, middle) == INK,
+        "rounded caps reach across their cell"
+    );
+    check(
+        pixel(bitmap, X, y[0]) == BACK && pixel(bitmap, X + 3 * cw - 1, y[0]) == BACK,
+        "rounded caps leave their outer corners empty"
+    );
+    if !installed {
+        print("icon renderer tests passed; {} is not installed, so glyphs were not checked.\n", SYMBOLS);
+        return;
+    }
+    full := ink_rows(bitmap, X, y[1], cw, ch, BACK);
+    check(
+        full > 0 && ink_rows(bitmap, X + cw, y[1], cw, ch, BACK) > 0,
+        "a wide icon extends over the blank cell after it"
+    );
+    check(
+        ink_rows(bitmap, X + 2 * cw - 1, y[1], cw + 1, ch, BACK) == 0,
+        "a wide icon ends before the edge of the second cell"
+    );
+    small := ink_rows(bitmap, X, y[2], cw, ch, BACK);
+    check(small > 0 && small < full, "an icon beside text is smaller, not cut off");
+    for line: cast(s32) 0..ch for column: X + cw..X + 3 * cw check(
+        pixel(bitmap, column, y[2] + line) == pixel(bitmap, column, y[3] + line),
+        "an icon leaves the text cell after it untouched"
+    );
+    check(
+        pixel(bitmap, X + cw, y[4]) == CURSOR && ink_rows(bitmap, X + cw, y[4], cw, ch, CURSOR) > 0,
+        "a cursor on the blank cell shows the icon through it"
+    );
+    print("icon renderer tests passed: fitting, blank cells, shrinking, cursor and rounded caps.\n");
+}

@@ -34,11 +34,13 @@ glosso compile first.glo --cache-dir=build/cache
 
 ## Linux (Wayland and X11)
 
-wst also builds with a Linux GNU Glosso compiler. On Linux it runs shells on a
-POSIX pseudo-terminal, draws through `Gui`'s GLFW/OpenGL backend on Wayland or
+wst also builds for Linux with glibc or [musl](#musl-alpine). It runs shells on a
+POSIX pseudo-terminal, draws through `Gui`'s RGFW/OpenGL backend on Wayland or
 X11 (set `GLOSSO_GUI_PLATFORM=x11` or `wayland` to choose), and finds fonts
-through fontconfig's `fc-match`. It requires GLFW 3.4, OpenGL, `/bin/sh`,
-and fontconfig.
+through fontconfig's `fc-match`. It requires OpenGL, EGL, `/bin/sh` and
+fontconfig, and is built for Wayland, X11 or both: whichever has its
+development files installed (Glosso's `lib/README.md` lists them). RGFW itself
+comes with Glosso.
 
 ```sh
 glosso compile first.glo --cache-dir=build/cache
@@ -67,7 +69,7 @@ is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
   dimming the whole window.
 - Input methods (fcitx5, ibus) work through `Gui`: on Wayland it binds
   `zwp_text_input_v3`, and wst draws the composed text underlined at the
-  cursor and places the candidate window there. Under X11 GLFW uses XIM, so
+  cursor and places the candidate window there. Under X11 `Gui` uses XIM, so
   set `XMODIFIERS` (for example `@im=fcitx`); the input method draws its own
   composition there.
 - `Gui`'s Linux backend drives one window per process. Tabs reorder within the
@@ -77,6 +79,38 @@ is read from `./config.lua`, then `$XDG_CONFIG_HOME/wst/config.lua`.
 - `test` runs the platform-independent tests and the smoke test. Tests that
   need ConPTY, Win32 or Windows shell configurations run only on Windows, and
   `release` packages only the Windows build.
+
+### musl (Alpine)
+
+`--target=x86_64-linux-musl` builds wst for musl distributions such as Alpine.
+Glosso brings musl itself, but the OpenGL, Wayland and X11 development files
+must come from a musl system: on Alpine the compiler uses the installed ones,
+and elsewhere `GLOSSO_LINUX_MUSL_SDK` names a directory holding them. This
+makes one from Alpine's packages, with bubblewrap instead of root access:
+
+```sh
+mkdir -p build/musl-sdk
+curl -fsSL https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz | tar xz -C build/musl-sdk
+bwrap --unshare-user --uid 0 --gid 0 --bind build/musl-sdk / --dev /dev --proc /proc \
+    --ro-bind /etc/resolv.conf /etc/resolv.conf --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin \
+    apk add --no-cache musl-dev linux-headers mesa-dev mesa-gl wayland-dev \
+    libxkbcommon-dev libx11-dev libxext-dev libxrandr-dev libxi-dev
+```
+
+Then build with it:
+
+```sh
+env GLOSSO_LINUX_MUSL_SDK=$PWD/build/musl-sdk \
+    glosso compile --target=x86_64-linux-musl first.glo --cache-dir=build/cache
+```
+
+The result replaces `build/wst` and does not run on a glibc system, so the
+`run` and `test` tasks need a musl one. It links the system's graphics
+libraries dynamically, because OpenGL drivers are loaded at run time, and
+embeds `Gui`'s scene runtime, so `wst` can be copied alone. On Alpine it needs
+`mesa-gl`, `mesa-egl`, `mesa-dri-gallium`, `wayland-libs-client`,
+`wayland-libs-cursor`, `wayland-libs-egl`, `libxkbcommon`, `libx11`,
+`libxrandr`, `fontconfig` and a monospace font such as `ttf-dejavu`.
 
 `first.glo` follows the compile-time build-script pattern used by `fls`,
 `glofmt`, and `glolsp`: it uses `Compiler.Build_Profile` and `compile_file`,
@@ -400,6 +434,11 @@ font_family = { "D2KodingLigature Nerd Font Mono", "Symbols Nerd Font Mono", "No
 
 After the listed families, wst tries its built-in Korean, Japanese and emoji
 fallbacks.
+On Linux it then asks fontconfig for any font with the character,
+preferring Symbols Nerd Font for icons.
+
+Icons wider than a cell extend over a blank cell after them, as in other
+terminals. Without one they shrink to fit their own cell.
 
 Font changes keep the window size fixed unless the same save also changes
 `columns` or `rows`, and update the shell's row and column count.
@@ -415,7 +454,9 @@ Set `font_ligatures = false` to draw each character separately.
 wst uses Segoe UI Emoji for color glyphs such as 🏠 and ⏰. Both occupy two
 terminal columns. Symbols such as ❤ use their text appearance by default and
 switch to color with the emoji presentation selector (❤️). The solid left and
-right Powerline separators fill the cell height with any terminal font.
+right Powerline separators fill the cell height with any terminal font. Braille
+patterns, which many programs use for graphs and spinners, are drawn the same
+way, so they need no font that has them.
 
 `window_opacity` controls transparency and hot reloads on save. Its range is
 `0.1` to `1.0`; the default `1.0` is fully opaque, and `0.9` gives 90% opacity.
@@ -545,17 +586,42 @@ resizing.
 
 ### Inline images
 
-wst supports static images sent using the Kitty graphics protocol's direct
-transfer mode (`t=d`). Clients can stream PNG, RGB, or RGBA data in chunks,
-optionally compressed with zlib. Images can be placed at the cursor, scaled to
-cells, cropped, layered with text, and deleted by ID. Each pane has its own
-image store.
+wst supports images and animations sent using the Kitty graphics protocol.
+Clients can stream PNG, RGB, RGBA, or indexed-color data in chunks, optionally
+compressed with zlib, or name a file, a temporary file, or a shared memory object
+that holds it. Images can be placed at the cursor or relative to another image,
+scaled to cells, cropped, layered with text, and deleted by ID. Each pane has its
+own image store.
 
-With `kitten` installed, run this inside wst.
+Animations play at the speed their program sets, but only while they are in view.
+The pixels of indexed-color images number the 256 colors of text, or name theme
+colors such as the background, selection, and cursor. When the configuration
+changes a color, these images change with it.
+
+Any output that reaches the terminal can name a file, even that of a remote
+program. wst therefore reads only regular files with absolute paths, outside
+`/proc`, `/sys`, and `/dev` (except `/dev/shm`) on Linux, and only on drive
+letters on Windows. A file that cannot be read or shown always gets the same
+answer. wst deletes a file only if a program sends it as temporary (`t=t`), its
+path contains `tty-graphics-protocol`, and it is in a temporary directory.
+
+Full-screen programs can use Unicode placeholders (`U=1`) instead: the image then
+moves, scrolls and disappears with the text cells that stand for it. Claude Code
+shows its image thumbnails this way, but only in terminals it knows. On Linux
+wst therefore sets Claude Code's switch for other terminals,
+`CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1`, for the shells it starts. Set it to `0`
+before starting wst, or in your shell's startup file, to turn thumbnails off,
+for example inside tmux, which does not pass the images on.
+
+With `kitten` installed, run this inside wst. It also plays animated GIFs.
 
 ```sh
-kitten icat --transfer-mode=stream image.png
+kitten icat image.png
 ```
+
+`kitten` needs the size of the terminal in pixels, which wst reports to programs
+on Linux only. Through a connection such as SSH, where wst cannot read the files,
+`kitten` streams the image.
 
 To try it from PowerShell without installing an image viewer, run these two
 lines to draw a blue square four columns wide.
@@ -565,10 +631,10 @@ $esc = [string][char]27
 [Console]::Write("${esc}_Ga=T,f=24,s=1,v=1,c=4,q=2;AID/${esc}\")
 ```
 
-The decoded RGBA data can occupy up to 64 MiB per image and 96 MiB per screen.
-The renderer can show up to 512 distinct images across a window's panes at
-once. File and shared-memory transfers, Unicode placeholders, relative
-placements, indexed-color image data, and animation are unsupported.
+The decoded RGBA data can occupy up to 64 MiB per image and 96 MiB per screen,
+and further animation frames another 256 MiB per screen. An animation can have
+4096 frames. The renderer can show up to 512 distinct images across a window's
+panes at once. Indexed-color images cannot be animated, as in Kitty.
 [Kitty graphics protocol reference](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 
 Run the checks from PowerShell:

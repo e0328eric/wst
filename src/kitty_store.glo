@@ -1,15 +1,24 @@
-//! Per-terminal Kitty graphics resources. Placements reference stable image slots;
-//! immutable pixel generations are shared by every placement of an image.
+//! Per-terminal Kitty graphics resources. Placements reference stable image slots,
+//! and all placements of an image show the same frame of it.
+#import "Container/HashMap";
 #import "Format";
+Colors :: #import "colors.glo";
 Decode :: #import "kitty_decode.glo";
+Frames :: #import "kitty_frames.glo";
+Media :: #import "kitty_media.glo";
 
 MAX_IMAGES :: 256;
 MAX_PLACEMENTS :: 1024;
 MAX_STORAGE :: 96 * 1024 * 1024;
+// Frames beyond the first of each image have storage of their own.
+MAX_FRAME_STORAGE :: 256 * 1024 * 1024;
 MAX_EXTENT :: 16777216;
+// Placements between a relative placement and the one with a real position.
+MAX_DEPTH :: 16;
 
 #enable(public);
 
+/// The keys of one command. Commands for frames give some keys other meanings.
 Controls :: struct {
     action: u8 = #char "t";
     quiet: s64;
@@ -25,9 +34,12 @@ Controls :: struct {
     width: u32;
     height: u32;
     size: u32;
+    offset: u32;
     virtual: s64;
-    parent: s64;
-    parent_place: s64;
+    parent: u32;
+    parent_place: u32;
+    shift_x: s32;
+    shift_y: s32;
     offset_x: s64;
     offset_y: s64;
     cursor_policy: s64;
@@ -38,21 +50,47 @@ Controls :: struct {
     crop_w: s64;
     crop_h: s64;
     z: s32;
+    // Only keys that a later chunk of a transmission may have.
     continuation: bool = true;
+    has_action: bool;
     has_quiet: bool;
 }
 Image :: struct {
-    pixels: [..]u8;
+    film: Frames.Film;
+    // The pixels as sent, if they number palette colors: one byte each, or two
+    // with alpha. A change of the colors draws them again.
+    indexed: [..]u8;
+    indexed_alpha: bool;
     width: s32;
     height: s32;
     id: u32;
     number: u32;
+    // Order of arrival. A slot without an image has zero.
     token: u64;
+    // Changes with the visible pixels.
+    picture: u64;
     refs: s32;
 }
 Placement :: struct {
     image: ssize;
     id: u32;
+    // Identifies the placement on its screen, also after a new command for the
+    // same ID replaces it. Relative placements refer to their parent this way.
+    key: u64;
+    parent: u64;
+    shift_x: s32;
+    shift_y: s32;
+    // The position on screen, where a chain of parents ends in one.
+    at_x: s32;
+    at_y: s32;
+    placed: bool;
+    // Marked for `sweep`.
+    gone: bool;
+    // A prototype that only Unicode placeholders display.
+    virtual: bool;
+    // The anchor cell. That of a virtual placement is its first placeholder,
+    // if any shows it. Relative placements have none.
+    anchored: bool;
     x: s32;
     y: s32;
     z: s32;
@@ -72,7 +110,13 @@ Placement :: struct {
 Screen :: struct {
     images: [..]Image;
     places: [..]Placement;
+    // Virtual placements have no position, so scrolling and erasing skip them.
+    virtuals: [..]Placement;
     bytes: ssize;
+    frame_bytes: ssize;
+    last_key: u64;
+    // Whether positions of placements are out of date.
+    moved: bool;
 }
 
 #disable(public);
@@ -99,9 +143,13 @@ Store :: struct {
     head: Controls;
     data: [..]u8;
     failure: str;
+    // What the pixels of indexed images stand for.
+    colors: [256]u32;
 }
 View :: struct {
     rgba: [*]const u8;
+    // The image, and its present pixels.
+    source: u64;
     token: u64;
     width: s32;
     height: s32;
@@ -127,6 +175,7 @@ release :: (s: *Store) {
     cancel(s);
     for i: 0..2 free_screen(&s.screens[i]);
     fresh: Store;
+    fresh.colors = s.colors;
     s.* = fresh;
 }
 alt :: (s: *Store, entering: bool) {
@@ -145,38 +194,117 @@ count :: (s: *Store) -> s32 {
 view :: (s: *Store, index: s32, cw: s32, ch: s32, view_offset: s32, out: *View) -> bool {
     if index < 0 || index >= count(s) || cw < 1 || ch < 1 return false;
     screen := &s.screens[s.active];
+    settle(screen);
     p := &screen.places[index];
+    if !p.placed return false;
     img := &screen.images[p.image];
     box := geometry(p, cw, ch);
-    y := p.y + view_offset;
-    out.rgba = img.pixels.data;
-    out.token = img.token;
-    out.width = img.width;
-    out.height = img.height;
-    out.sx = p.sx;
-    out.sy = p.sy;
-    out.sw = p.sw;
-    out.sh = p.sh;
-    out.dx = p.x * cw + box.dx;
+    y := p.at_y + view_offset;
+    describe(img, p, &box, out);
+    out.dx = coord(cast(s64) p.at_x * cast(s64) cw + cast(s64) box.dx);
     out.dy = coord(cast(s64) y * cast(s64) ch + cast(s64) box.dy);
-    out.dw = box.dw;
-    out.dh = box.dh;
     out.clip_top = coord(cast(s64)(y + p.first) * cast(s64) ch);
     out.clip_bottom = coord(cast(s64)(y + p.end) * cast(s64) ch);
-    out.z = p.z;
     return true;
+}
+virtual_count :: (s: *Store) -> s32 {
+    return cast(s32) s.screens[s.active].virtuals.count;
+}
+/// The image that placeholders for `image` and `placement` (0: any) show, placed
+/// relative to the placeholder for its first row and column.
+virtual_view :: (s: *Store, image: u32, placement: u32, cw: s32, ch: s32, out: *View) -> bool {
+    if cw < 1 || ch < 1 return false;
+    screen := &s.screens[s.active];
+    index := virtual_index(screen, image, placement);
+    if index < 0 return false;
+    p := &screen.virtuals[index];
+    box := geometry(p, cw, ch);
+    describe(&screen.images[p.image], p, &box, out);
+    out.dx = box.dx;
+    out.dy = box.dy;
+    out.clip_top = 0;
+    out.clip_bottom = coord(cast(s64) box.rows * cast(s64) ch);
+    return true;
+}
+
+/// Whether some placement may be relative to a virtual one, whose position only
+/// the text tells. If so, `unanchor` and then report every placeholder.
+needs_anchors :: (s: *Store) -> bool {
+    screen := &s.screens[s.active];
+    if screen.virtuals.count == 0 return false;
+    for i: 0..screen.places.count if screen.places[i].parent != 0 return true;
+    return false;
+}
+unanchor :: (s: *Store) {
+    screen := &s.screens[s.active];
+    for i: 0..screen.virtuals.count screen.virtuals[i].anchored = false;
+    screen.moved = true;
+}
+/// Reports a placeholder in column `x` and row `y`, with the same meaning of
+/// `image` and `placement` as in `virtual_view`.
+anchor :: (s: *Store, image: u32, placement: u32, x: s32, y: s32) {
+    screen := &s.screens[s.active];
+    index := virtual_index(screen, image, placement);
+    if index < 0 return;
+    p := &screen.virtuals[index];
+    if !p.anchored || x < p.x p.x = x;
+    if !p.anchored || y < p.y p.y = y;
+    p.anchored = true;
+}
+
+/// Sets the colors that the pixels of indexed images stand for.
+recolor :: (s: *Store, colors: *const [256]u32) {
+    changed := false;
+    for i: 0..256 if s.colors[i] != colors.*[i] changed = true;
+    if !changed return;
+    s.colors = colors.*;
+    for k: 0..2 for i: 0..s.screens[k].images.count {
+        img := &s.screens[k].images[i];
+        if img.indexed.count == 0 continue;
+        expand(img, colors, img.film.frames[0].pixels.data);
+        repaint(img);
+    }
+}
+
+/// Moves the animations in view on to the time `now`, in milliseconds. Returns
+/// the time until the next frame, or -1 if no animation is playing in view.
+animate :: (s: *Store, now: u64, rows: s32, view_offset: s32, changed: *bool) -> s64 {
+    screen := &s.screens[s.active];
+    playing := false;
+    for i: 0..screen.images.count
+    if screen.images[i].film.frames.count > 1 && screen.images[i].film.playback != .Stopped playing = true;
+    if !playing return -1;
+    shown: [MAX_IMAGES]bool;
+    settle(screen);
+    for i: 0..screen.places.count {
+        p := &screen.places[i];
+        box := geometry(p, s.cw, s.ch);
+        if in_rows(p, &box, -view_offset, rows - view_offset) shown[p.image] = true;
+    }
+    for i: 0..screen.virtuals.count shown[screen.virtuals[i].image] = true;
+    next: s64 = -1;
+    for i: 0..screen.images.count if shown[i] {
+        img := &screen.images[i];
+        turned := false;
+        wait := Frames.tick(&img.film, now, &turned);
+        if turned {
+            repaint(img);
+            changed.* = true;
+        }
+        if wait >= 0 && (next < 0 || wait < next) next = wait;
+    }
+    return next;
 }
 
 clear :: (s: *Store, rows: s32) {
     screen := &s.screens[s.active];
-    i := screen.places.count;
-    while i > 0 {
-        i -= 1;
+    settle(screen);
+    for i: 0..screen.places.count {
         p := &screen.places[i];
         box := geometry(p, s.cw, s.ch);
-        if p.y + p.first < rows && p.y + smaller(box.rows, p.end) > 0
-            drop_placement(screen, i);
+        if in_rows(p, &box, 0, rows) p.gone = true;
     }
+    sweep(screen);
 }
 trim :: (s: *Store, history: s32) {
     clip_screen(&s.screens[0], -history, MAX_EXTENT, s.cw, s.ch);
@@ -186,19 +314,21 @@ resize :: (s: *Store, rows: s32) {
 }
 scroll :: (s: *Store, top: s32, bottom: s32, delta: s32, history_count: s32) {
     screen := &s.screens[s.active];
-    i := screen.places.count;
-    while i > 0 {
-        i -= 1;
+    for i: 0..screen.places.count {
         p := &screen.places[i];
+        // Relative placements follow their parent.
+        if p.parent != 0 continue;
         box := geometry(p, s.cw, s.ch);
         if history_count >= 0 {
             p.y += delta;
-            clip_placement(screen, i, box.rows, -history_count, MAX_EXTENT);
+            clip_placement(p, box.rows, -history_count, MAX_EXTENT);
         } else if p.y + p.first >= top && p.y + smaller(box.rows, p.end) <= bottom + 1 {
             p.y += delta;
-            clip_placement(screen, i, box.rows, top, bottom + 1);
+            clip_placement(p, box.rows, top, bottom + 1);
         }
     }
+    screen.moved = true;
+    sweep(screen);
 }
 
 command :: (
@@ -228,7 +358,10 @@ command :: (
         feature_reply(&head, &values, replies);
         return;
     }
-    if s.partial && (!head.continuation || error != "") cancel(s);
+    // Later chunks of a frame say a=f, and Kitty's tools repeat every action.
+    if s.partial &&
+       (!head.continuation || error != "" || (head.has_action && head.action != s.head.action))
+        cancel(s);
     if error != "" {
         reply(&head, error, replies);
         return;
@@ -263,20 +396,30 @@ command :: (
             img := &screen.images[slot];
             head.id = img.id;
             place: Placement;
-            error = prepare_place(s, &head, img, cursor_x, cursor_y, &place);
+            error = prepare_place(s, screen, &head, img, cursor_x, cursor_y, &place);
             if error == "" error = put(screen, slot, &place);
             if error == "" movement(s, &head, &place, cols, rows, advance_cols, advance_rows);
         }
         reply(&head, error, replies);
         return;
     }
-    if action != #char "q" && action != #char "t" && action != #char "T" {
+    if action == #char "a" {
+        // Like deletion, this confirms nothing.
+        error = control(screen, &head);
+        if error != "" reply(&head, error, replies);
+        return;
+    }
+    if action == #char "c" {
+        reply(&head, compose(screen, &head), replies);
+        return;
+    }
+    if !in_set(action, "qtTf") {
         reply(&head, "ENOTSUP:unsupported graphics action", replies);
         return;
     }
     more := head.more == 1;
     if !s.partial {
-        if head.medium != #char "d"
+        if !in_set(head.medium, "dfts")
             s.failure = "ENOTSUP:unsupported transmission medium";
         else if head.compression != 0 && head.compression != #char "z"
             s.failure = "ENOTSUP:unsupported compression";
@@ -298,13 +441,82 @@ command :: (
         s.head = head;
         return;
     }
-    if s.failure == ""
+    if s.failure == "" && action == #char "f"
+        s.failure = finish_frame(s, screen, &head);
+    else if s.failure == ""
         s.failure = finish(s, &head, cursor_x, cursor_y, cols, rows, advance_cols, advance_rows);
     reply(&head, s.failure, replies);
     cancel(s);
 }
 
 #disable(public);
+
+describe :: (img: *Image, p: *Placement, box: *Rect, out: *View) {
+    out.rgba = Frames.picture(&img.film);
+    out.source = img.token;
+    out.token = img.picture;
+    out.width = img.width;
+    out.height = img.height;
+    out.sx = p.sx;
+    out.sy = p.sy;
+    out.sw = p.sw;
+    out.sh = p.sh;
+    out.dw = box.dw;
+    out.dh = box.dh;
+    out.z = p.z;
+}
+
+// Turns a finished transmission into pixels: RGBA, or palette indices for the
+// formats 8 and 16.
+receive :: (s: *Store, head: *Controls, pixels: *[..]u8, width: *s32, height: *s32) -> str {
+    compressed := head.compression == #char "z";
+    error := Decode.check(head.format, head.width, head.height, compressed, head.size);
+    if error != "" return error;
+    if head.medium == #char "d" {
+        return Decode.decode(
+            s.data.view(),
+            head.format,
+            head.width,
+            head.height,
+            compressed,
+            head.size,
+            pixels,
+            width,
+            height
+        );
+    }
+    size := head.size;
+    needed: ssize;
+    if !compressed needed = Decode.raw_bytes(head.format, head.width, head.height);
+    // Here S is the size of the PNG that the file holds compressed.
+    else if head.format == 100 size = 0;
+    data: [..]u8;
+    defer data.reset();
+    // Every failure gets the same answer: the program that wrote the command
+    // may not be one that should learn about the files here.
+    if !Media.read(
+        head.medium,
+        cast(str) s.data.view(),
+        head.offset,
+        size,
+        needed,
+        Decode.MAX_BYTES,
+        &data
+    ) ||
+       Decode.decode(
+           data.view(),
+           head.format,
+           head.width,
+           head.height,
+           compressed,
+           head.size,
+           pixels,
+           width,
+           height
+       ) != ""
+        return "EBADF:cannot read the image file";
+    return "";
+}
 
 // Commit a replacement only after both the image and its requested placement
 // are valid. A failed upload leaves the previous pixels and placements intact.
@@ -319,29 +531,36 @@ finish :: (
     advance_rows: *s32
 ) -> str {
     img: Image;
-    defer img.pixels.reset();
-    error := Decode.decode(
-        s.data.view(),
-        head.format,
-        head.width,
-        head.height,
-        head.compression == #char "z",
-        head.size,
-        &img.pixels,
-        &img.width,
-        &img.height
-    );
+    pixels: [..]u8;
+    defer {
+        pixels.reset();
+        img.indexed.reset();
+        Frames.release(&img.film);
+    }
+    error := receive(s, head, &pixels, &img.width, &img.height);
     if error != "" || head.action == #char "q" return error;
     screen := &s.screens[s.active];
     slot := lookup_id(screen, head.id);
     place: Placement;
     display := head.action == #char "T";
     if display {
-        error = prepare_place(s, head, &img, cursor_x, cursor_y, &place);
+        error = prepare_place(s, screen, head, &img, cursor_x, cursor_y, &place);
+        if error == "" error = check_family(screen, &place, 0, slot);
         if error != "" return error;
         replacing := slot >= 0 && screen.images[slot].refs > 0;
-        if !replacing && screen.places.count >= MAX_PLACEMENTS return "ENOSPC:placement limit";
+        used := screen.places.count;
+        if place.virtual                        used = screen.virtuals.count;
+        if !replacing && used >= MAX_PLACEMENTS return "ENOSPC:placement limit";
     }
+    if head.format == 8 || head.format == 16 {
+        img.indexed = pixels.take();
+        img.indexed_alpha = head.format == 16;
+        size := cast(ssize) img.width * cast(ssize) img.height * 4;
+        pixels.reserve(size);
+        pixels.count = size;
+        expand(&img, &s.colors, pixels.data);
+    }
+    Frames.start(&img.film, &pixels, img.width, img.height);
     img.id = head.id;
     img.number = head.number;
     if img.number != 0 {
@@ -356,6 +575,190 @@ finish :: (
     return error;
 }
 
+// Draws an indexed image in the given colors.
+expand :: (img: *Image, colors: *const [256]u32, rgba: [*]u8) {
+    step: ssize = 1;
+    if img.indexed_alpha step = 2;
+    for i: 0..img.indexed.count / step {
+        color := colors.*[img.indexed[i * step]];
+        rgba[i * 4] = cast(u8)((color >> 16) & 255);
+        rgba[i * 4 + 1] = cast(u8)((color >> 8) & 255);
+        rgba[i * 4 + 2] = cast(u8)(color & 255);
+        rgba[i * 4 + 3] = 255;
+        if img.indexed_alpha rgba[i * 4 + 3] = img.indexed[i * step + 1];
+    }
+}
+repaint :: (img: *Image) {
+    Frames.refresh(&img.film);
+    generation += 1;
+    img.picture = generation;
+}
+
+// The frame that a number from one names, or -1.
+frame_index :: (img: *Image, number: s64) -> ssize {
+    if number < 1 || number > cast(s64) img.film.frames.count return -1;
+    return cast(ssize) number - 1;
+}
+set_gap :: (img: *Image, index: ssize, gap: s32) {
+    if gap == 0 return;
+    if gap < 0  gap = 0;
+    img.film.frames[index].gap = gap;
+}
+
+// Makes room for frames, if necessary at the cost of animations that no
+// placement shows.
+reserve_frames :: (screen: *Screen, keep: ssize, bytes: ssize) -> bool {
+    while screen.frame_bytes + bytes > MAX_FRAME_STORAGE {
+        oldest: ssize = -1;
+        for i: 0..screen.images.count {
+            entry := &screen.images[i];
+            if i == keep || entry.refs != 0 || entry.film.frames.count < 2 continue;
+            if oldest < 0 || entry.token < screen.images[oldest].token     oldest = i;
+        }
+        if oldest < 0 return false;
+        free_pixels(screen, oldest);
+    }
+    return true;
+}
+
+// Loads the data of a frame (a=f). Here r is the frame to change, c the frame
+// below a new one, X=1 replaces pixels instead of blending, and Y is the color
+// below a new frame without c.
+finish_frame :: (s: *Store, screen: *Screen, head: *Controls) -> str {
+    slot := lookup(screen, head);
+    if slot < 0 return "ENOENT:image not found";
+    img := &screen.images[slot];
+    film := &img.film;
+    head.id = img.id;
+    if img.indexed.count > 0 || head.format == 8 || head.format == 16
+        return "EINVAL:indexed images cannot have frames";
+    frame: Frames.Frame;
+    defer frame.pixels.reset();
+    error := receive(s, head, &frame.pixels, &frame.w, &frame.h);
+    if error != ""                                 return error;
+    if frame.w > img.width || frame.h > img.height return "EINVAL:frame larger than its image";
+    index := frame_index(img, head.rows);
+    base := frame_index(img, head.cols);
+    if index < 0 {
+        if head.cols != 0 && base < 0             return "EINVAL:no such base frame";
+        if film.frames.count >= Frames.MAX_FRAMES return "ENOSPC:frame limit";
+    }
+    if !reserve_frames(screen, slot, Frames.growth(film, index))
+        return "ENOSPC:frame storage limit";
+    frame.x = coord(head.x);
+    frame.y = coord(head.y);
+    frame.blend = head.offset_x != 1;
+    frame.background = cast(u32) head.offset_y;
+    frame.gap = Frames.DEFAULT_GAP;
+    before := Frames.extra_bytes(film);
+    if index < 0 {
+        Frames.add(film, &frame, base);
+        index = film.frames.count - 1;
+    } else {
+        Frames.edit(film, index, &frame);
+        if index == film.current repaint(img);
+    }
+    set_gap(img, index, head.z);
+    screen.frame_bytes += Frames.extra_bytes(film) - before;
+    head.rows = cast(s64) index + 1;
+    return "";
+}
+
+// Controls an animation (a=a). Here s starts and stops it, v counts rounds, c
+// selects the current frame, and z is the gap of frame r. As in Kitty, frames
+// that do not exist change nothing.
+control :: (screen: *Screen, head: *Controls) -> str {
+    slot := lookup(screen, head);
+    if slot < 0 return "ENOENT:image not found";
+    img := &screen.images[slot];
+    film := &img.film;
+    index := frame_index(img, head.rows);
+    if index >= 0 set_gap(img, index, head.z);
+    index = frame_index(img, head.cols);
+    if index >= 0 && index != film.current {
+        film.current = index;
+        film.restart = true;
+        repaint(img);
+    }
+    if head.width >= 1 && head.width <= 3 {
+        if film.playback == .Stopped film.restart = true;
+        if      head.width == 1 film.playback = .Stopped;
+        else if head.width == 2 film.playback = .Loading;
+        else                    film.playback = .Running;
+        film.round = 0;
+    }
+    if head.height != 0 film.rounds = cast(s64) head.height - 1;
+    return "";
+}
+
+// Copies a rectangle between frames (a=c): from X and Y of frame r to x and y
+// of frame c. C=1 replaces pixels instead of blending.
+compose :: (screen: *Screen, head: *Controls) -> str {
+    slot := lookup(screen, head);
+    if slot < 0 return "ENOENT:image not found";
+    img := &screen.images[slot];
+    film := &img.film;
+    head.id = img.id;
+    if img.indexed.count > 0 return "EINVAL:indexed images cannot have frames";
+    source := frame_index(img, head.rows);
+    target := frame_index(img, head.cols);
+    if source < 0 || target < 0 return "ENOENT:frame not found";
+    width := head.crop_w;
+    height := head.crop_h;
+    if width == 0  width = cast(s64) img.width;
+    if height == 0 height = cast(s64) img.height;
+    right := cast(s64) img.width - width;
+    lowest := cast(s64) img.height - height;
+    if head.x > right || head.offset_x > right || head.y > lowest || head.offset_y > lowest
+        return "EINVAL:rectangle outside the image";
+    if source == target && distance(head.x, head.offset_x) < width &&
+       distance(head.y, head.offset_y) < height
+        return "EINVAL:overlapping rectangles in one frame";
+    if !reserve_frames(screen, slot, Frames.growth(film, target))
+        return "ENOSPC:frame storage limit";
+    before := Frames.extra_bytes(film);
+    Frames.compose(
+        film,
+        source,
+        target,
+        cast(s32) head.offset_x,
+        cast(s32) head.offset_y,
+        cast(s32) head.x,
+        cast(s32) head.y,
+        cast(s32) width,
+        cast(s32) height,
+        head.cursor_policy != 1
+    );
+    screen.frame_bytes += Frames.extra_bytes(film) - before;
+    if target == film.current repaint(img);
+    return "";
+}
+distance :: (a: s64, b: s64) -> s64 {
+    if a < b return b - a;
+    return a - b;
+}
+
+// Deletes frame r, or the first. The last frame stays, unless d=F also frees
+// the image.
+delete_frame :: (screen: *Screen, head: *Controls, hard: bool) {
+    slot := lookup(screen, head);
+    if slot < 0 return;
+    img := &screen.images[slot];
+    film := &img.film;
+    if film.frames.count < 2 {
+        if hard evict(screen, slot);
+        return;
+    }
+    index: ssize;
+    if      head.rows > cast(s64) film.frames.count index = film.frames.count - 1;
+    else if head.rows > 0                           index = cast(ssize) head.rows - 1;
+    // Frames that build on this one become complete, which needs storage.
+    if !reserve_frames(screen, slot, Frames.growth(film, index)) return;
+    before := Frames.extra_bytes(film);
+    if Frames.remove(film, index) repaint(img);
+    screen.frame_bytes += Frames.extra_bytes(film) - before;
+}
+
 smaller :: (a: s32, b: s32) -> s32 {
     if a < b return a;
     return b;
@@ -366,10 +769,15 @@ coord :: (v: s64) -> s32 {
     return cast(s32) v;
 }
 free_screen :: (screen: *Screen) {
-    for i: 0..screen.images.count screen.images[i].pixels.reset();
+    for i: 0..screen.images.count {
+        screen.images[i].indexed.reset();
+        Frames.release(&screen.images[i].film);
+    }
     screen.images.reset();
     screen.places.reset();
+    screen.virtuals.reset();
     screen.bytes = 0;
+    screen.frame_bytes = 0;
 }
 lookup_id :: (screen: *Screen, id: u32) -> ssize {
     if id != 0 for i: 0..screen.images.count {
@@ -394,31 +802,170 @@ fresh_id :: (s: *Store, screen: *Screen) -> u32 {
     }
     return 0;
 }
+image_bytes :: (img: *Image) -> ssize {
+    return cast(ssize) img.width * cast(ssize) img.height * 4 + img.indexed.count;
+}
 free_pixels :: (screen: *Screen, slot: ssize) {
     img := &screen.images[slot];
-    screen.bytes -= img.pixels.count;
-    img.pixels.reset();
+    if img.token == 0 return;
+    screen.bytes -= image_bytes(img);
+    screen.frame_bytes -= Frames.extra_bytes(&img.film);
+    img.indexed.reset();
+    Frames.release(&img.film);
     empty: Image;
     img.* = empty;
 }
-drop_placement :: (screen: *Screen, index: ssize) {
-    slot := screen.places[index].image;
-    img := &screen.images[slot];
-    img.refs -= 1;
-    if img.refs == 0 && img.id == 0 free_pixels(screen, slot);
-    j := index + 1;
-    while j < screen.places.count {
-        screen.places[j - 1] = screen.places[j];
-        j += 1;
-    }
-    screen.places.resize(screen.places.count - 1);
+
+by_key :: (screen: *Screen, key: u64) -> ?*Placement {
+    for i: 0..screen.places.count if screen.places[i].key == key return &screen.places[i];
+    for i: 0..screen.virtuals.count if screen.virtuals[i].key == key return &screen.virtuals[i];
+    return null;
 }
-evict :: (screen: *Screen, slot: ssize) {
-    i := screen.places.count;
-    while i > 0 {
-        i -= 1;
-        if screen.places[i].image == slot drop_placement(screen, i);
+numbered :: (list: *[..]Placement, slot: ssize, id: u32) -> ssize {
+    for i: 0..list.count if list.*[i].image == slot && list.*[i].id == id return i;
+    return -1;
+}
+// The virtual placement that placeholders for `image` and `placement` show.
+virtual_index :: (screen: *Screen, image: u32, placement: u32) -> ssize {
+    slot := lookup_id(screen, image);
+    if slot >= 0 for i: 0..screen.virtuals.count {
+        p := &screen.virtuals[i];
+        if p.image == slot && (placement == 0 || p.id == placement) return i;
     }
+    return -1;
+}
+
+// Marks the relatives of placements that are gone, and notes their images.
+sweep_relatives :: (screen: *Screen, orphans: *[MAX_IMAGES]bool) {
+    keys: [..]u64;
+    defer keys.reset();
+    for i: 0..screen.places.count if screen.places[i].gone keys.push(screen.places[i].key);
+    for i: 0..screen.virtuals.count if screen.virtuals[i].gone keys.push(screen.virtuals[i].key);
+    at: ssize;
+    while at < keys.count {
+        for i: 0..screen.places.count {
+            p := &screen.places[i];
+            if p.gone || p.parent != keys[at] continue;
+            p.gone = true;
+            orphans.*[p.image] = true;
+            keys.push(p.key);
+        }
+        at += 1;
+    }
+}
+sweep_list :: (screen: *Screen, list: *[..]Placement) {
+    kept: ssize;
+    for i: 0..list.count {
+        p := list.*[i];
+        if !p.gone {
+            list.*[kept] = p;
+            kept += 1;
+            continue;
+        }
+        img := &screen.images[p.image];
+        img.refs -= 1;
+        // Nothing can show an image again that has neither ID nor placement.
+        if img.refs == 0 && img.id == 0 free_pixels(screen, p.image);
+    }
+    list.resize(kept);
+}
+// Removes the placements marked as gone.
+sweep :: (screen: *Screen) {
+    found := false;
+    for i: 0..screen.places.count if screen.places[i].gone found = true;
+    for i: 0..screen.virtuals.count if screen.virtuals[i].gone found = true;
+    if !found return;
+    orphans: [MAX_IMAGES]bool;
+    sweep_relatives(screen, &orphans);
+    sweep_list(screen, &screen.places);
+    sweep_list(screen, &screen.virtuals);
+    // An image whose last placement went with its parent goes too.
+    for i: 0..screen.images.count if orphans[i] && screen.images[i].refs == 0 free_pixels(screen, i);
+    screen.moved = true;
+}
+
+// Brings the positions of all placements up to date.
+settle :: (screen: *Screen) {
+    if !screen.moved return;
+    screen.moved = false;
+    relative := false;
+    for i: 0..screen.places.count {
+        p := &screen.places[i];
+        p.placed = p.parent == 0;
+        p.at_x = p.x;
+        p.at_y = p.y;
+        if p.parent != 0 relative = true;
+    }
+    if !relative return;
+    // Places count from zero, virtual placements down from -1.
+    indices := HashMap(u64, ssize).with_seed(1, 2);
+    defer indices.reset();
+    for i: 0..screen.places.count _ := indices.insert(screen.places[i].key, i);
+    for i: 0..screen.virtuals.count _ := indices.insert(screen.virtuals[i].key, -1 - i);
+    for i: 0..screen.places.count {
+        p := &screen.places[i];
+        node := p;
+        x, y: s64;
+        while node.parent != 0 {
+            x += cast(s64) node.shift_x;
+            y += cast(s64) node.shift_y;
+            #pattern ?index := indices.get(node.parent) else {
+                break;
+            }
+            if index.* >= 0 node = &screen.places[index.*];
+            else            node = &screen.virtuals[-1 - index.*];
+        }
+        if node.parent != 0 || (node.virtual && !node.anchored) continue;
+        p.at_x = coord(cast(s64) node.x + x);
+        p.at_y = coord(cast(s64) node.y + y);
+        p.placed = true;
+    }
+}
+
+// Generations of placements relative to `key`.
+descent :: (screen: *Screen, key: u64) -> s32 {
+    keys: [..]u64;
+    defer keys.reset();
+    keys.push(key);
+    depth: s32;
+    at: ssize;
+    while true {
+        end := keys.count;
+        while at < end {
+            for i: 0..screen.places.count
+            if screen.places[i].parent == keys[at] keys.push(screen.places[i].key);
+            at += 1;
+        }
+        if keys.count == end return depth;
+        depth += 1;
+    }
+    return depth;
+}
+// Checks the ancestors of a placement that will have `key` (zero: a new one).
+// The placements of image `replaced` are about to disappear.
+check_family :: (screen: *Screen, p: *Placement, key: u64, replaced: ssize = -1) -> str {
+    if p.parent == 0   return "";
+    if p.parent == key return "EINVAL:placement is its own parent";
+    depth: s32;
+    if key != 0 depth = descent(screen, key);
+    next := p.parent;
+    while next != 0 {
+        if next == key return "ECYCLE:placements are relative to each other";
+        depth += 1;
+        if depth > MAX_DEPTH return "ETOODEEP:too many relative placements in a row";
+        #pattern ?ancestor := by_key(screen, next) else {
+            return "ENOPARENT:parent placement not found";
+        }
+        if ancestor.image == replaced return "ENOPARENT:parent placement not found";
+        next = ancestor.parent;
+    }
+    return "";
+}
+
+evict :: (screen: *Screen, slot: ssize) {
+    for i: 0..screen.places.count if screen.places[i].image == slot screen.places[i].gone = true;
+    for i: 0..screen.virtuals.count if screen.virtuals[i].image == slot screen.virtuals[i].gone = true;
+    sweep(screen);
     free_pixels(screen, slot);
 }
 store_image :: (screen: *Screen, img: *Image, replacing: ssize) -> ssize {
@@ -439,7 +986,7 @@ store_image :: (screen: *Screen, img: *Image, replacing: ssize) -> ssize {
                     oldest = i;
             }
         }
-        if screen.bytes + img.pixels.count <= MAX_STORAGE &&
+        if screen.bytes + image_bytes(img) <= MAX_STORAGE &&
            (slot >= 0 || screen.images.count < MAX_IMAGES)
             break;
         evict(screen, oldest);
@@ -451,24 +998,31 @@ store_image :: (screen: *Screen, img: *Image, replacing: ssize) -> ssize {
     }
     generation += 1;
     img.token = generation;
+    img.picture = generation;
+    screen.bytes += image_bytes(img);
     screen.images[slot] = img.*;
-    screen.images[slot].pixels = img.pixels.take();
-    screen.bytes += screen.images[slot].pixels.count;
+    // The slot owns the storage now.
+    empty: Image;
+    img.* = empty;
     return slot;
 }
-clip_placement :: (screen: *Screen, i: ssize, rows: s32, first: s32, end: s32) {
-    p := &screen.places[i];
+clip_placement :: (p: *Placement, rows: s32, first: s32, end: s32) {
     if p.y + p.first < first            p.first = first - p.y;
     if p.y + smaller(rows, p.end) > end p.end = end - p.y;
-    if p.first >= smaller(rows, p.end)  drop_placement(screen, i);
+    if p.first >= smaller(rows, p.end)  p.gone = true;
 }
 clip_screen :: (screen: *Screen, first: s32, end: s32, cw: s32, ch: s32) {
-    i := screen.places.count;
-    while i > 0 {
-        i -= 1;
-        box := geometry(&screen.places[i], cw, ch);
-        clip_placement(screen, i, box.rows, first, end);
+    for i: 0..screen.places.count {
+        p := &screen.places[i];
+        if p.parent != 0 continue;
+        box := geometry(p, cw, ch);
+        clip_placement(p, box.rows, first, end);
     }
+    sweep(screen);
+}
+// Whether a settled placement shows in the rows from `first` up to `end`.
+in_rows :: (p: *Placement, box: *Rect, first: s32, end: s32) -> bool {
+    return p.placed && p.at_y + p.first < end && p.at_y + smaller(p.end, box.rows) > first;
 }
 geometry :: (p: *Placement, cw: s32, ch: s32) -> Rect {
     r: Rect;
@@ -497,9 +1051,24 @@ geometry :: (p: *Placement, cw: s32, ch: s32) -> Rect {
     if r.rows == 0 r.rows = (r.dy + r.dh + ch - 1) / ch;
     return r;
 }
-prepare_place :: (s: *Store, c: *Controls, img: *Image, x: s32, y: s32, p: *Placement) -> str {
-    if c.virtual != 0 || c.parent != 0 || c.parent_place != 0
-        return "ENOTSUP:unsupported placement type";
+prepare_place :: (
+    s: *Store,
+    screen: *Screen,
+    c: *Controls,
+    img: *Image,
+    x: s32,
+    y: s32,
+    p: *Placement
+) -> str {
+    if c.parent != 0 {
+        if c.virtual != 0 return "EINVAL:a virtual placement cannot be relative";
+        p.parent = parent_key(screen, c.parent, c.parent_place);
+        if p.parent == 0 return "ENOPARENT:parent placement not found";
+        p.shift_x = c.shift_x;
+        p.shift_y = c.shift_y;
+    }
+    if c.virtual != 0 && c.id == 0 && c.number == 0
+        return "EINVAL:a virtual placement needs an image";
     if c.offset_x >= cast(s64) s.cw || c.offset_y >= cast(s64) s.ch || c.cursor_policy > 1
         return "EINVAL:invalid cell offset or cursor policy";
     if c.x >= cast(s64) img.width || c.y >= cast(s64) img.height
@@ -509,6 +1078,7 @@ prepare_place :: (s: *Store, c: *Controls, img: *Image, x: s32, y: s32, p: *Plac
     p.x = x;
     p.y = y;
     p.id = c.placement;
+    p.virtual = c.virtual != 0;
     p.z = c.z;
     p.offset_x = cast(s32) c.offset_x;
     p.offset_y = cast(s32) c.offset_y;
@@ -522,18 +1092,53 @@ prepare_place :: (s: *Store, c: *Controls, img: *Image, x: s32, y: s32, p: *Plac
     if c.crop_h > 0 && c.crop_h < cast(s64) p.sh p.sh = cast(s32) c.crop_h;
     return "";
 }
+// The placement that P and Q name. Without Q it is the first of the image.
+parent_key :: (screen: *Screen, image: u32, placement: u32) -> u64 {
+    slot := lookup_id(screen, image);
+    if slot < 0 return 0;
+    key: u64;
+    for i: 0..screen.places.count {
+        p := &screen.places[i];
+        if p.image == slot && (placement == 0 || p.id == placement) && (key == 0 || p.key < key)
+            key = p.key;
+    }
+    index := virtual_index(screen, image, placement);
+    if key == 0 && index >= 0 key = screen.virtuals[index].key;
+    return key;
+}
 put :: (screen: *Screen, slot: ssize, p: *Placement) -> str {
     p.image = slot;
     img := &screen.images[slot];
     if img.id == 0 p.id = 0;
-    if p.id != 0 for i: 0..screen.places.count {
-        prior := &screen.places[i];
-        if prior.image == slot && prior.id == p.id {
-            drop_placement(screen, i);
-            break;
-        }
+    // Placeholders cannot tell unnumbered virtual placements apart: keep one.
+    list := &screen.places;
+    prior: ssize = -1;
+    if p.id != 0 prior = numbered(list, slot, p.id);
+    if prior < 0 && (p.id != 0 || p.virtual) {
+        list = &screen.virtuals;
+        prior = numbered(list, slot, p.id);
     }
-    if screen.places.count >= MAX_PLACEMENTS return "ENOSPC:placement limit";
+    if prior >= 0 p.key = list.*[prior].key;
+    error := check_family(screen, p, p.key);
+    if error != "" return error;
+    if prior >= 0 {
+        // Its relatives stay, and follow the new placement.
+        img.refs -= 1;
+        _ := list.remove(prior);
+    }
+    count := screen.places.count;
+    if p.virtual               count = screen.virtuals.count;
+    if count >= MAX_PLACEMENTS return "ENOSPC:placement limit";
+    if p.key == 0 {
+        screen.last_key += 1;
+        p.key = screen.last_key;
+    }
+    screen.moved = true;
+    img.refs += 1;
+    if p.virtual {
+        screen.virtuals.push(p.*);
+        return "";
+    }
     i := screen.places.count;
     screen.places.push(p.*);
     while i > 0 {
@@ -543,11 +1148,10 @@ put :: (screen: *Screen, slot: ssize, p: *Placement) -> str {
         i -= 1;
     }
     screen.places[i] = p.*;
-    img.refs += 1;
     return "";
 }
 movement :: (s: *Store, c: *Controls, p: *Placement, cols: s32, rows: s32, right: *s32, down: *s32) {
-    if c.cursor_policy == 1 return;
+    if c.cursor_policy == 1 || p.virtual || p.parent != 0 return;
     r := geometry(p, s.cw, s.ch);
     right.* = smaller(cols, r.cols);
     down.* = smaller(rows, r.rows);
@@ -555,9 +1159,14 @@ movement :: (s: *Store, c: *Controls, p: *Placement, cols: s32, rows: s32, right
 delete_images :: (s: *Store, c: *Controls, cursor_x: s32, cursor_y: s32, rows: s32) -> str {
     mode := c.deletion;
     hard := mode >= #char "A" && mode <= #char "Z";
-    if hard                        mode += 32;
-    if !in_set(mode, "aincpqrxyz") return "ENOTSUP:unsupported delete selector";
+    if hard                         mode += 32;
+    if !in_set(mode, "aincfpqrxyz") return "ENOTSUP:unsupported delete selector";
     screen := &s.screens[s.active];
+    if mode == #char "f" {
+        delete_frame(screen, c, hard);
+        return "";
+    }
+    settle(screen);
     target := lookup(screen, c);
     x := c.x - 1;
     y := c.y - 1;
@@ -566,16 +1175,14 @@ delete_images :: (s: *Store, c: *Controls, cursor_x: s32, cursor_y: s32, rows: s
         y = cursor_y;
     }
     touched: [MAX_IMAGES]bool;
-    i := screen.places.count;
-    while i > 0 {
-        i -= 1;
+    for i: 0..screen.places.count {
         p := &screen.places[i];
         box := geometry(p, s.cw, s.ch);
-        first := p.y + p.first;
-        end := p.y + smaller(p.end, box.rows);
-        x_match := x >= cast(s64) p.x && x < cast(s64)(p.x + box.cols);
+        first := p.at_y + p.first;
+        end := p.at_y + smaller(p.end, box.rows);
+        x_match := x >= cast(s64) p.at_x && x < cast(s64)(p.at_x + box.cols);
         y_match := y >= cast(s64) first && y < cast(s64) end;
-        visible := first < rows && end > 0;
+        visible := in_rows(p, &box, 0, rows);
         matches := false;
         if mode == {
         case #char "a";
@@ -599,9 +1206,22 @@ delete_images :: (s: *Store, c: *Controls, cursor_x: s32, cursor_y: s32, rows: s
         }
         if matches {
             touched[p.image] = true;
-            drop_placement(screen, i);
+            p.gone = true;
         }
     }
+    // Selectors for a place on the screen never match virtual placements.
+    if in_set(mode, "inr") {
+        for i: 0..screen.virtuals.count {
+            p := &screen.virtuals[i];
+            id := cast(s64) screen.images[p.image].id;
+            matches := p.image == target && (c.placement == 0 || p.id == c.placement);
+            if mode == #char "r" matches = id >= c.x && id <= c.y;
+            if !matches          continue;
+            touched[p.image] = true;
+            p.gone = true;
+        }
+    }
+    sweep(screen);
     if hard for j: 0..screen.images.count {
         img := &screen.images[j];
         if img.refs != 0 || img.token == 0 continue;
@@ -649,10 +1269,16 @@ set_control :: (c: *Controls, key: u8, value: s64) {
         c.size = cast(u32) value;
     case #char "U";
         c.virtual = value;
+    case #char "O";
+        c.offset = cast(u32) value;
     case #char "P";
-        c.parent = value;
+        c.parent = cast(u32) value;
     case #char "Q";
-        c.parent_place = value;
+        c.parent_place = cast(u32) value;
+    case #char "H";
+        c.shift_x = cast(s32) value;
+    case #char "V";
+        c.shift_y = cast(s32) value;
     case #char "X";
         c.offset_x = value;
     case #char "Y";
@@ -711,9 +1337,10 @@ parse :: (data: str, values: *[128]s64, c: *Controls) -> str {
             values.*[key] = value;
         }
         set_control(c, key, values.*[key]);
-        if key != #char "m" && key != #char "q" c.continuation = false;
-        if key == #char "q"                     c.has_quiet = true;
-        if end + 1 == data.count                return "EINVAL:incomplete graphics control";
+        if !in_set(key, "amq")   c.continuation = false;
+        if key == #char "q"      c.has_quiet = true;
+        if key == #char "a"      c.has_action = true;
+        if end + 1 == data.count return "EINVAL:incomplete graphics control";
         at = end + 1;
     }
     if c.more > 1 || c.quiet > 2 return "EINVAL:invalid chunk or quiet flag";
@@ -734,13 +1361,45 @@ reply :: (c: *Controls, error: str, out: *[..]u8) {
         write_bytes(out, tprint("I={}", number));
     }
     placement := c.placement;
-    if placement != 0 write_bytes(out, tprint(",p={}", placement));
+    if placement != 0                        write_bytes(out, tprint(",p={}", placement));
+    if c.rows != 0 && in_set(c.action, "fa") write_bytes(out, tprint(",r={}", c.rows));
     if error == "" write_bytes(out, ";OK");
     else {
         out.push(#char ";");
         write_bytes(out, error);
     }
     write_bytes(out, "\x1b\\");
+}
+// Whether `action` can do something with `key` at the value `v`, which is not
+// zero.
+supports :: (action: u8, key: u8, v: s64) -> bool {
+    letter := cast(u8)(v & 255);
+    if in_set(action, "tTqf") {
+        if in_set(key, "svSO") return true;
+        if key == #char "f"
+            return v == 24 || v == 100 || (action != #char "f" && (v == 8 || v == 16));
+        if key == #char "t" return in_set(letter, "fts");
+        if key == #char "o" return letter == #char "z";
+    }
+    if action == {
+    case #char "T", #char "p";
+        if in_set(key, "UC") return v == 1;
+        return in_set(key, "pxywhXYcrzPQHV");
+    case #char "f";
+        if key == #char "X" return v == 1;
+        return in_set(key, "xycrzY");
+    case #char "a";
+        if key == #char "s" return v <= 3;
+        return in_set(key, "rzcv");
+    case #char "c";
+        if key == #char "C" return v == 1;
+        return in_set(key, "rcxywhXY");
+    case #char "d";
+        if key == #char "d" return in_set(letter, "AicfnpqrxyzICFNPQRXYZ");
+        return in_set(key, "pxyzr");
+    else;
+        return false;
+    }
 }
 feature_reply :: (c: *Controls, values: *[128]s64, out: *[..]u8) {
     if c.id == 0 return;
@@ -751,32 +1410,20 @@ feature_reply :: (c: *Controls, values: *[128]s64, out: *[..]u8) {
     if c.quiet != 0 return;
     write_bytes(out, tprint("\x1b_Gi={}", c.id));
     action := c.feature;
-    if in_set(action, "Ttpdq") {
+    if in_set(action, "Ttpdqfac") {
         write_bytes(out, ",e=");
         out.push(cast(u8) action);
         // The protocol asks for only supported, non-default query values.
-        keys := "fsvSopxywhXYcrCzd";
+        keys := "ftsvSOopxywhXYcrUCzPQHVd";
         for k: 0..keys.count {
             key := keys[k];
             v := values.*[key];
-            if v == 0 continue;
-            applies := false;
-            if in_set(action, "tTq") {
-                if      key == #char "f"   applies = v == 24 || v == 100;
-                else if key == #char "o"   applies = cast(u8) v == #char "z";
-                else if in_set(key, "svS") applies = true;
-            }
-            if in_set(action, "Tp") && in_set(key, "pxywhXYcrCz")
-                applies = key != #char "C" || v == 1;
-            if action == #char "d" && in_set(key, "pxyz") applies = true;
-            if action == #char "d" && key == #char "d" && cast(u8) v != #char "a"
-                applies = in_set(cast(u8) v, "AicnpqrxyzICNPQRXYZ");
-            if !applies continue;
+            if v == 0 || !supports(action, key, v) continue;
             out.push(#char ",");
             out.push(cast(u8) key);
             out.push(#char "=");
-            if in_set(key, "do") out.push(cast(u8) v);
-            else                 write_bytes(out, tprint("{}", v));
+            if in_set(key, "dot") out.push(cast(u8) v);
+            else                  write_bytes(out, tprint("{}", v));
         }
     }
     write_bytes(out, ";OK\x1b\\");

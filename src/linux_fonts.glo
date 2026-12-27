@@ -250,6 +250,7 @@ required_codepoint :: (pattern: str) -> u32 {
             c := pattern[i];
             if      c >= #char "0" && c <= #char "9" cp = cp * 16 + cast(u32)(c - #char "0");
             else if c >= #char "a" && c <= #char "f" cp = cp * 16 + cast(u32)(c - #char "a" + 10);
+            else if c == #char ":"                   break; // Preferred families follow.
             else                                     return 0;
         }
         return cp;

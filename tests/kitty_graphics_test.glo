@@ -2,6 +2,7 @@
 #import "Os";
 T :: #import "../src/terminal.glo";
 K :: #import "../src/kitty_store.glo";
+H :: #import "../src/kitty_placeholder.glo";
 
 check :: (ok: bool, message: str) {
     if !ok {
@@ -59,7 +60,7 @@ discarded_frames :: () {
     defer T.release(&t);
     T.feed(&t, "\x1b_unknown APC\x1b\\A\x1b_Ga=T,f=24,s=1,v=1;AA\x18B");
     T.feed(&t, "\x1b_Ga=T,f=24,s=1,v=1;");
-    for i: 0..1025 T.feed(&t, "AAAAAAAA");
+    for i: 0..1024 * 128 + 1 T.feed(&t, "AAAAAAAA");
     T.feed(&t, "\x1b\\C");
     check(
         t.cursor_x == 3 && T.visible_cell(&t, 0, 0).codepoint == 65 && T.visible_cell(&t, 1, 0).codepoint == 66 && T.visible_cell(
@@ -73,6 +74,33 @@ discarded_frames :: () {
     reply(&t, "\x1b_Gi=1;OK\x1b\\");
 }
 
+// Kitty's own tools send long chunks, repeat the action, and end without m.
+long_chunks :: () {
+    t: T.Terminal;
+    T.init(&t, 20, 8, 8, 16#ffffff, 0);
+    defer T.release(&t);
+    T.feed(&t, "\x1b_Ga=T,i=3,f=24,m=1,C=1,s=256,v=512\x1b\\");
+    for 0..3 {
+        T.feed(&t, "\x1b_Ga=T,q=0,m=1;");
+        for 0..131072 / 8 T.feed(&t, "AQIDAQID");
+        T.feed(&t, "\x1b\\");
+    }
+    T.feed(&t, "\x1b_Ga=T;");
+    for 0..131072 / 8 T.feed(&t, "AQIDAQID");
+    T.feed(&t, "\x1b\\");
+    reply(&t, "\x1b_Gi=3;OK\x1b\\");
+    v := placement(&t);
+    check(
+        v.width == 256 && v.height == 512 && v.rgba[256 * 512 * 4 - 2] == 3,
+        "chunks of 128 KiB that repeat the action"
+    );
+    // Another action ends the transmission, with or without keys of its own.
+    T.feed(&t, "\x1b_Ga=t,i=4,f=24,s=1,v=2,m=1;AAAA\x1b\\\x1b_Ga=d\x1b\\\x1b_Gm=0;AAAA\x1b\\");
+    check(K.count(&t.graphics) == 0, "deletion without keys");
+    T.feed(&t, "\x1b_Ga=p,i=4\x1b\\");
+    error_reply(&t, "\x1b_Gi=4;ENOENT");
+}
+
 chunks_and_placements :: () {
     t: T.Terminal;
     T.init(&t, 20, 8, 8, 16#ffffff, 0);
@@ -84,7 +112,7 @@ chunks_and_placements :: () {
     reply(&t, "");
     check(K.count(&t.graphics) == 0, "pending upload is invisible");
     T.feed(&t, "\x1b_Ga=q,i=6,e=T,U=1,C=1\x1b\\\x1b_Ga=q,i=7,e=f\x1b\\");
-    reply(&t, "\x1b_Gi=6,e=T,C=1;OK\x1b\\\x1b_Gi=7;OK\x1b\\");
+    reply(&t, "\x1b_Gi=6,e=T,U=1,C=1;OK\x1b\\\x1b_Gi=7,e=f;OK\x1b\\");
     T.feed(&t, "\x1b[2;3H\x1b_Gm=0;BAUG\x1b\\");
     reply(&t, "\x1b_Gi=42,p=9;OK\x1b\\");
     check(t.cursor_x == 2 && t.cursor_y == 1, "C=1 preserves the final cursor position");
@@ -212,9 +240,105 @@ screen_lifetime :: () {
     );
 }
 
+virtual_placements :: () {
+    t: T.Terminal;
+    T.init(&t, 12, 4, 4, 16#ffffff, 0);
+    defer T.release(&t);
+    T.set_cell_size(&t, 8, 16);
+    T.feed(&t, "\x1b[2;3H\x1b_Ga=T,U=1,i=42,p=1,c=4,r=2,f=24,s=1,v=1;AQID\x1b\\");
+    reply(&t, "\x1b_Gi=42,p=1;OK\x1b\\");
+    check(
+        K.count(&t.graphics) == 0 && K.virtual_count(&t.graphics) == 1 && t.cursor_x == 2 && t.cursor_y == 1,
+        "a virtual placement neither shows nor moves the cursor"
+    );
+    v: K.View;
+    check(
+        K.virtual_view(&t.graphics, 42, 1, 8, 16, &v) && v.dx == 0 && v.dy == 0 && v.dw == 32 && v.dh == 32,
+        "a virtual placement fits its image to its cells"
+    );
+    check(
+        K.virtual_view(&t.graphics, 42, 0, 8, 16, &v) && !K.virtual_view(&t.graphics, 42, 2, 8, 16, &v) &&
+            !K.virtual_view(&t.graphics, 43, 0, 8, 16, &v),
+        "placement zero matches any placement of the image, others only their own"
+    );
+    T.feed(&t, "\x1b_Ga=p,U=1,i=42,p=1,c=2,r=2,q=2\x1b\\\x1b_Ga=p,U=1,i=42,c=1,r=1,q=2\x1b\\");
+    T.feed(&t, "\x1b_Ga=p,U=1,i=42,c=3,r=3,q=2\x1b\\\x1b_Ga=p,U=1,i=4294967295,q=2\x1b\\");
+    reply(&t, "");
+    check(K.virtual_count(&t.graphics) == 2, "a repeated virtual placement replaces the earlier one");
+    T.feed(&t, "\x1b[2J\x1b[20S\x1b_Ga=d,d=a\x1b\\\x1b_Ga=d,d=A\x1b\\\x1b_Ga=d,d=p,x=1,y=1\x1b\\");
+    check(
+        K.virtual_count(&t.graphics) == 2,
+        "erasing, scrolling and positional deletion leave virtual placements"
+    );
+    T.feed(&t, "\x1b_Ga=d,d=i,i=42,p=1\x1b\\");
+    check(
+        K.virtual_count(&t.graphics) == 1 && !K.virtual_view(&t.graphics, 42, 1, 8, 16, &v),
+        "deleting by placement ID removes one virtual placement"
+    );
+    T.feed(&t, "\x1b_Ga=d,d=I,i=42\x1b\\");
+    check(
+        K.virtual_count(&t.graphics) == 0 && t.graphics.screens[0].bytes == 0,
+        "deleting by image ID frees its virtual placements and pixels"
+    );
+    T.feed(&t, "\x1b_Ga=T,U=1,f=24,s=1,v=1;AAAA\x1b\\\x1b_Ga=T,U=1,i=5,P=1,f=24,s=1,v=1;AAAA\x1b\\");
+    error_reply(&t, "\x1b_Gi=5;EINVAL");
+    check(
+        K.virtual_count(&t.graphics) == 0 && t.graphics.screens[0].bytes == 0,
+        "unusable virtual placements store nothing"
+    );
+}
+
+placeholder_text :: () {
+    // Image 42 + (2 << 24), at row 1 and columns 0 and 1, then unmarked cells.
+    sample := "\x1b[38;5;42mA\u{10EEEE}\u{030D}\u{0305}\u{030E}\u{10EEEE}\u{030D}\u{030D}\u{030E}\u{10EEEE}\x1b[2bB";
+    for split: 0..sample.count + 1 {
+        t: T.Terminal;
+        T.init(&t, 8, 2, 4, 16#ffffff, 0);
+        T.feed(&t, sample[..split]);
+        T.feed(&t, sample[split..]);
+        check(
+            t.cursor_x == 7 && T.visible_cell(&t, 0, 0).codepoint == 65 && T.visible_cell(&t, 6, 0).codepoint == 66,
+            "marks occupy no cells, and repetition repeats the placeholder"
+        );
+        left: H.Tile;
+        for x: cast(s32) 1..6 {
+            left = H.tile(T.visible_cell(&t, x, 0).codepoint, 42, 0, left);
+            check(
+                left.image == 42 + (2 << 24) && left.row == 1 && left.column == x - 1,
+                "marks number the image cells, and cells without them continue the row"
+            );
+        }
+        T.release(&t);
+    }
+    check(H.mark_number(16#305) == 0 && H.mark_number(16#30d) == 1, "first marks");
+    check(H.mark_number(16#1d244) == 296, "last mark");
+    check(H.mark_number(16#304) == -1 && H.mark_number(16#306) == -1, "other marks have no number");
+    first := H.tile(H.with_mark(H.CELL, 3), 7, 0, .{});
+    check(first.row == 3 && first.column == 0 && first.image == 7, "a lone row mark starts at column 0");
+    next := H.tile(H.with_mark(H.CELL, 3), 7, 0, first);
+    check(next.row == 3 && next.column == 1, "a repeated row mark continues its row");
+    check(H.tile(H.with_mark(H.CELL, 4), 7, 0, next).column == 0, "another row mark starts again");
+    check(H.tile(H.CELL, 8, 0, next).column == 0, "another image does not continue the row");
+    check(H.tile(H.CELL, 7, 1, next).column == 0, "another placement does not continue the row");
+}
+
+identity :: () {
+    t: T.Terminal;
+    T.init(&t, 8, 2, 0, 16#ffffff, 0);
+    defer T.release(&t);
+    T.feed(&t, "\x1b[>q\x1b[>0q");
+    reply(&t, "\x1bP>|wst\x1b\\\x1bP>|wst\x1b\\");
+    T.feed(&t, "\x1b[2 q\x1b[>1q\x1b[>4;2m\x1b[>5u\x1b[>c\x1b[=0q");
+    reply(&t, "");
+}
+
 main :: () {
     probe();
+    virtual_placements();
+    placeholder_text();
+    identity();
     discarded_frames();
+    long_chunks();
     chunks_and_placements();
     decoding_and_recovery();
     screen_lifetime();

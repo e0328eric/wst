@@ -1,0 +1,220 @@
+//! Images that programs pass in files and shared memory, and what the terminal
+//! refuses to read or delete.
+#import "File_System/Directory";
+#import "File_System/File";
+#import "File_System/Metadata";
+#import "File_System/Path";
+System :: #import "File_System/System";
+#import "Format";
+#import "Io";
+T :: #import "../src/terminal.glo";
+K :: #import "../src/kitty_store.glo";
+#if OUT.os != .Windows {
+    libc :: #library "c";
+    getpid :: () -> s32 #foreign libc "getpid";
+    mkfifo :: (path: cstr, mode: u32) -> s32 #foreign libc "mkfifo";
+    shm_open :: (name: cstr, flags: s32, mode: u32) -> s32 #foreign libc "shm_open";
+    write :: (fd: s32, data: [*]const u8, bytes: usize) -> s64 #foreign libc "write";
+    close :: (fd: s32) -> s32 #foreign libc "close";
+}
+
+LETTERS :: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+FAILED :: "\x1b_Gi=1;EBADF:cannot read the image file\x1b\\";
+DONE :: "\x1b_Gi=1;OK\x1b\\";
+// Two pixels.
+RGB :: "abcdef";
+
+check :: (ok: bool, message: str) {
+    if !ok {
+        print("FAIL: {}\n", message);
+        exit(1);
+    }
+}
+encode :: (text: str) -> str {
+    out: [..]u8;
+    at: ssize;
+    while at < text.count {
+        bits: u32;
+        for i: 0..3 {
+            bits <<= 8;
+            if at + i < text.count bits |= cast(u32) text[at + i];
+        }
+        for i: 0..4 {
+            digit := LETTERS[(bits >> cast(u32)(18 - 6 * i)) & 63];
+            if at + i > text.count digit = #char "=";
+            out.push(digit);
+        }
+        at += 3;
+    }
+    return cast(str) out.view();
+}
+send :: (t: *T.Terminal, keys: str, name: str) {
+    T.feed(t, tprint("\x1b_G{};{}\x1b\\", keys, encode(name)));
+}
+expect :: (t: *T.Terminal, reply: str, message: str) {
+    actual := cast(str) t.replies.view();
+    if actual != reply {
+        print("FAIL: {}: expected '{}', got '{}'\n", message, reply, actual);
+        exit(1);
+    }
+    t.replies.clear();
+}
+// Sends the file as two RGB pixels.
+try :: (t: *T.Terminal, medium: str, name: str, reply: str, message: str) {
+    send(t, tprint("a=t,i=1,f=24,s=2,v=1,t={}", medium), name);
+    expect(t, reply, message);
+}
+save :: (path: str, text: str) {
+    check(write_file(path, text).is_ok(), "write a test file");
+}
+present :: (path: str) -> bool {
+    return exists(path).unwrap_or(false);
+}
+// Shows the image and checks its pixels.
+pixels :: (t: *T.Terminal, message: str) {
+    T.feed(t, "\x1b_Ga=p,i=1,p=1,C=1,q=2\x1b\\");
+    v: K.View;
+    check(K.view(&t.graphics, 0, 8, 16, 0, &v), message);
+    check(v.width == 2 && v.height == 1, message);
+    for i: 0..2 {
+        for c: 0..3 check(v.rgba[i * 4 + c] == RGB[i * 3 + c], message);
+        check(v.rgba[i * 4 + 3] == 255, message);
+    }
+}
+
+main :: () {
+    t: T.Terminal;
+    T.init(&t, 20, 5, 5, 16#ffffff, 0);
+    defer T.release(&t);
+    temporary := System.temp_directory_path().unwrap_or("");
+    check(temporary.count > 0, "temporary directory");
+    process: s32;
+    #if OUT.os != .Windows {
+        process = getpid();
+    }
+    root := path_join(temporary, tprint("wst-media-test-{}", process));
+    _ := remove_all(root);
+    check(create_directory(root).is_ok(), "create the test directory");
+
+    plain := path_join(root, "image.rgb");
+    save(plain, RGB);
+    try(&t, "f", plain, DONE, "read a file");
+    pixels(&t, "pixels of a file");
+    check(present(plain), "t=f keeps the file");
+    try(&t, "t", plain, DONE, "read a temporary file");
+    check(present(plain), "a file without the mark in its name is not deleted");
+
+    // The name may come in chunks, like image data.
+    name := encode(plain);
+    T.feed(&t, tprint("\x1b_Ga=t,i=1,f=24,s=2,v=1,t=f,m=1;{}\x1b\\", name[..8]));
+    T.feed(&t, tprint("\x1b_Gm=0;{}\x1b\\", name[8..]));
+    expect(&t, DONE, "a name in chunks");
+
+    marked := path_join(root, "tty-graphics-protocol-1.rgb");
+    save(marked, RGB);
+    try(&t, "f", marked, DONE, "read a marked file as t=f");
+    check(present(marked), "t=f never deletes");
+    try(&t, "t", marked, DONE, "read a marked temporary file");
+    check(!present(marked), "a marked temporary file is deleted");
+    save(marked, RGB);
+    send(&t, "a=q,i=1,f=24,s=2,v=1,t=t", marked);
+    expect(&t, DONE, "query with a temporary file");
+    check(!present(marked), "a query deletes the temporary file too");
+
+    // Sizes and offsets.
+    long := path_join(root, "long.rgb");
+    save(long, "xyzabcdeftail");
+    send(&t, "a=t,i=1,f=24,s=2,v=1,t=f,O=3", long);
+    expect(&t, DONE, "offset, with data after the pixels");
+    pixels(&t, "pixels after an offset");
+    send(&t, "a=t,i=1,f=24,s=2,v=1,t=f,O=3,S=6", long);
+    expect(&t, DONE, "offset and size");
+    // Kitty's tools send the length of the name as S.
+    send(&t, "a=q,i=1,f=24,s=2,v=1,t=f,O=3,S=500", long);
+    expect(&t, DONE, "a size beyond the file, but not beyond the pixels");
+    for keys: .["O=8", "O=13", "O=4294967295", "S=5", "O=3,S=1", "O=8,S=500"] {
+        send(&t, tprint("a=t,i=1,f=24,s=2,v=1,t=f,{}", keys), long);
+        expect(&t, FAILED, tprint("bytes outside the file: {}", keys));
+    }
+
+    // Only S tells how much compressed data to read.
+    deflated: []const u8 = .[120, 156, 107, 248, 192, 195, 46, 114, 7, 0, 8, 255, 2, 116];
+    packed := path_join(root, "packed.z");
+    save(packed, tprint("{}tail", cast(str) deflated));
+    size := deflated.count;
+    send(&t, tprint("a=t,i=1,f=24,s=2,v=1,o=z,t=f,S={}", size), packed);
+    expect(&t, DONE, "compressed data");
+    for wrong: .[size - 1, size + 1, size + 5] {
+        send(&t, tprint("a=t,i=1,f=24,s=2,v=1,o=z,t=f,S={}", wrong), packed);
+        expect(&t, FAILED, "compressed data of another size");
+    }
+
+    // Everything unreadable gets the same answer, also data that is no image.
+    try(&t, "f", path_join(root, "missing"), FAILED, "missing file");
+    try(&t, "f", root, FAILED, "directory");
+    try(&t, "f", "image.rgb", FAILED, "relative path");
+    try(&t, "f", "", FAILED, "empty path");
+    try(&t, "f", tprint("{}\x00x", plain), FAILED, "NUL in a path");
+    send(&t, "a=t,i=1,f=100,t=f", plain);
+    expect(&t, FAILED, "a file that is no PNG");
+    // What the command itself says wrong does not depend on the file.
+    send(&t, "a=t,i=1,f=24,t=f", path_join(root, "missing"));
+    expect(&t, "\x1b_Gi=1;EINVAL:missing image dimensions\x1b\\", "missing dimensions");
+
+    // Paths that climb out of the temporary directory delete nothing there.
+    outside := System.absolute("build/kitty_media_test.rgb").unwrap_or("");
+    save(outside, RGB);
+    #if OUT.os == .Windows {
+        for path: .["\\\\server\\share\\x.png", "//server/share/x.png", "\\\\.\\C:\\x", "NUL"]
+            try(&t, "f", path, FAILED, "network and device paths");
+    } else {
+        for path: .[
+            "/dev/zero",                   "/dev/stdin",                "/proc/self/environ",
+            "/proc/version",               "/sys/kernel/uevent_seqnum", "/tmp/../proc/version",
+            "/proc/self/root/proc/version"
+        ] try(&t, "f", path, FAILED, tprint("system path {}", path));
+
+        link := path_join(root, "tty-graphics-protocol-link");
+        check(symbolic_link(outside, link).is_ok(), "create a link");
+        try(&t, "t", link, DONE, "links are followed");
+        check(present(outside), "the target of a link outside the temporary directory stays");
+        _ := remove(link);
+        check(symbolic_link("/proc/version", link).is_ok(), "create a link");
+        try(&t, "f", link, FAILED, "a link to a system path");
+        _ := remove(link);
+        check(symbolic_link(link, link).is_ok(), "create a link");
+        try(&t, "f", link, FAILED, "a link to itself");
+        _ := remove(link);
+
+        // The mark is in the name given, but the file is elsewhere.
+        trick := path_join(root, "tty-graphics-protocol");
+        check(create_directory(trick).is_ok(), "create a directory");
+        climb := tprint("{}/..{}", trick, "/image.rgb");
+        try(&t, "t", climb, DONE, "a path with ..");
+        check(present(plain), "the mark must be in the real path");
+        climb = tprint("{}/../../../../../../../..{}", trick, outside);
+        try(&t, "t", climb, DONE, "a path out of the temporary directory");
+        check(present(outside), "only temporary files are deleted");
+
+        // Opening a pipe would wait for a writer.
+        pipe := path_join(root, "tty-graphics-protocol-pipe");
+        check(mkfifo(pipe.c_string(), 8#600) == 0, "create a pipe");
+        try(&t, "t", pipe, FAILED, "a pipe");
+        check(present(pipe), "a file that cannot be read is not deleted");
+
+        for named: .["/wst-media-test-{}", "wst-media-test-{}"] {
+            object := tprint("/wst-media-test-{}", process);
+            if named[0] != #char "/" object = object[1..];
+            fd := shm_open(tprint("{}", object).c_string(), 8#102, 8#600);
+            check(fd >= 0 && write(fd, RGB.data, 6) == 6, "create shared memory");
+            _ := close(fd);
+            try(&t, "s", object, DONE, "read shared memory");
+            pixels(&t, "pixels of shared memory");
+            try(&t, "s", object, FAILED, "shared memory is removed after reading");
+        }
+        try(&t, "s", "/../etc/passwd", FAILED, "shared memory names are not paths");
+    }
+    _ := remove(outside);
+    _ := remove_all(root);
+    print("Kitty media tests passed: files, limits, refusals, deletion and shared memory.\n");
+}

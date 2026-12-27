@@ -1,0 +1,232 @@
+//! Reads image data that a Kitty graphics command names instead of carrying: a
+//! file (t=f), a temporary file (t=t) or a shared memory object (t=s).
+//!
+//! Any output that reaches the terminal can name a path, even that of a remote
+//! program. So nothing here says why a read failed, and only regular files
+//! outside the system's own directories are opened.
+#import "File_System/Directory";
+#import "File_System/File";
+#import "File_System/Metadata";
+#import "File_System/Path";
+#import "Format";
+System :: #import "File_System/System";
+
+/// Part of the names of temporary files that programs let the terminal delete.
+TEMPORARY_MARK :: "tty-graphics-protocol";
+
+#if OUT.os == .Windows {
+    #import "Meta/Utilities";
+    kernel32 :: #library,system "kernel32";
+    OpenFileMappingW :: (access: u32, inherit: s32, name: [*]const u16) -> usize #foreign kernel32;
+    MapViewOfFile :: (mapping: usize, access: u32, high: u32, low: u32, bytes: usize) -> usize #foreign kernel32;
+    UnmapViewOfFile :: (view: usize) -> s32 #foreign kernel32;
+    VirtualQuery :: (address: usize, info: *Memory_Info, bytes: usize) -> usize #foreign kernel32;
+    CloseHandle :: (handle: usize) -> s32 #foreign kernel32;
+    MultiByteToWideChar :: (
+        page: u32,
+        flags: u32,
+        text: [*]const u8,
+        count: s32,
+        wide: [*]u16,
+        capacity: s32
+    ) -> s32 #foreign kernel32;
+
+    Memory_Info :: struct #c_call {
+        base: usize;
+        allocation: usize;
+        allocation_protect: u32;
+        partition: u32;
+        bytes: usize;
+        state: u32;
+        protect: u32;
+        kind: u32;
+    }
+    FILE_MAP_READ: u32: 4;
+    MEM_COMMIT: u32: 16#1000;
+} else {
+    libc :: #library "c";
+    shm_open :: (name: cstr, flags: s32, mode: u32) -> s32 #foreign libc "shm_open";
+    shm_unlink :: (name: cstr) -> s32 #foreign libc "shm_unlink";
+
+    O_NONBLOCK :: 2048;
+    O_CLOEXEC :: 524288;
+}
+
+NAME_LIMIT :: 2048;
+
+/// The bytes a command asks for. `needed` is the size its pixels must have, or
+/// zero if only the data tells. More than that is no error, even if there is
+/// less in the file: Kitty's tools send the length of the name as `size` when
+/// they find out what a terminal can read.
+span :: (total: s64, offset: u32, size: u32, needed: ssize, limit: ssize) -> ssize {
+    available := total - cast(s64) offset;
+    count := available;
+    if size != 0 count = cast(s64) size;
+    if needed > 0 {
+        if size != 0 && count < cast(s64) needed return -1;
+        count = cast(s64) needed;
+    }
+    if count < 1 || count > available || count > cast(s64) limit return -1;
+    return cast(ssize) count;
+}
+
+// Fills `out` from an open file, and only if that is a regular file.
+read_open :: (file: *File, offset: u32, size: u32, needed: ssize, limit: ssize, out: *[..]u8) -> bool {
+    total: s64;
+    if file.metadata() == {
+    case .Ok(data);
+        if data.kind != .Regular return false;
+        total = data.size;
+    case .Err;
+        return false;
+    }
+    count := span(total, offset, size, needed, limit);
+    if count < 0 return false;
+    out.reserve(count);
+    out.count = count;
+    done: ssize;
+    while done < count {
+        if file.read_at(out.*[done..count], cast(s64) offset + cast(s64) done) == {
+        case .Ok(n);
+            done += n;
+        case .Err;
+            out.reset();
+            return false;
+        }
+    }
+    return true;
+}
+
+// Paths whose files are not data, or whose opening alone has effects.
+forbidden :: (path: str) -> bool {
+    #if OUT.os == .Windows {
+        // Device names and network shares: opening one can reach a server.
+        return path.count < 3 || path[1] != #char ":" || !path_is_separator(path[2]);
+    } else {
+        for root: .["/proc", "/sys", "/dev"]
+        if path_lexically_contains(root, path) return !path_lexically_contains("/dev/shm", path);
+        return false;
+    }
+}
+
+deletable :: (path: str) -> bool {
+    if !path.contains(TEMPORARY_MARK) return false;
+    #if OUT.os != .Windows {
+        for directory: .["/tmp", "/dev/shm"] if inside(directory, path) return true;
+    }
+    if System.temp_directory_path() == {
+    case .Ok(directory);
+        defer directory.free();
+        return inside(directory, path);
+    case .Err;
+        return false;
+    }
+}
+// `path` is canonical already.
+inside :: (directory: str, path: str) -> bool {
+    if System.canonical(directory) == {
+    case .Ok(root);
+        defer root.free();
+        return path_lexically_contains(root, path);
+    case .Err;
+        return false;
+    }
+}
+
+read_path :: (
+    path: str,
+    temporary: bool,
+    offset: u32,
+    size: u32,
+    needed: ssize,
+    limit: ssize,
+    out: *[..]u8
+) -> bool {
+    if !path_is_absolute(path) || forbidden(path) return false;
+    resolved: str;
+    if System.canonical(path) == {
+    case .Ok(value);
+        resolved = value;
+    case .Err;
+        return false;
+    }
+    defer resolved.free();
+    // Opening a pipe or a device can block or act, so look before opening.
+    if forbidden(resolved) || !is_regular_file(resolved).unwrap_or(false) return false;
+    flags: Open_Flags = .No_Follow;
+    #if OUT.os != .Windows {
+        flags = .No_Follow | .Nonblocking;
+    }
+    done := false;
+    if File.open(resolved, .flags = flags) == {
+    case .Ok(file);
+        done = read_open(&file, offset, size, needed, limit, out);
+        _ := file.close();
+    case .Err;
+        return false;
+    }
+    if done && temporary && deletable(resolved) _ := remove(resolved);
+    return done;
+}
+
+#if OUT.os == .Windows {
+    // A section has no exact size: Windows rounds its view up to whole pages.
+    read_shared :: (name: str, offset: u32, size: u32, needed: ssize, limit: ssize, out: *[..]u8) -> bool {
+        wide: [NAME_LIMIT + 1]u16;
+        length := MultiByteToWideChar(
+            65001,
+            8,
+            name.data,
+            cast(s32) name.count,
+            wide.data,
+            NAME_LIMIT
+        );
+        if length < 1 return false;
+        mapping := OpenFileMappingW(FILE_MAP_READ, 0, wide.data);
+        if mapping == 0 return false;
+        defer {
+            _ := CloseHandle(mapping);
+        }
+        view := MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        if view == 0 return false;
+        defer {
+            _ := UnmapViewOfFile(view);
+        }
+        info: Memory_Info;
+        if VirtualQuery(view, &info, cast(usize) size_of(Memory_Info)) == 0 ||
+           info.state != MEM_COMMIT
+            return false;
+        count := span(cast(s64) info.bytes, offset, size, needed, limit);
+        if count < 0 return false;
+        out.reserve(count);
+        out.count = count;
+        source := cast,addr([*]const u8)(view + cast(usize) offset);
+        for i: 0..count out.*[i] = source[i];
+        return true;
+    }
+} else {
+    read_shared :: (name: str, offset: u32, size: u32, needed: ssize, limit: ssize, out: *[..]u8) -> bool {
+        native := tprint("{}", name).c_string();
+        fd := shm_open(native, O_NONBLOCK | O_CLOEXEC, 0);
+        if fd < 0 return false;
+        file: File = .{ .handle = cast(u64) fd, .valid = true, .owned = true };
+        done := read_open(&file, offset, size, needed, limit, out);
+        _ := file.close();
+        // The terminal is the last user of the object.
+        if done _ := shm_unlink(native);
+        return done;
+    }
+}
+
+#enable(public);
+
+/// Replaces `out` with `size` bytes from `offset` of the file or object `name`,
+/// or with all the bytes after `offset` if `size` is zero. Pixels need `needed`
+/// bytes, so data beyond those is left out. Fails without telling the reason.
+read :: (medium: u8, name: str, offset: u32, size: u32, needed: ssize, limit: ssize, out: *[..]u8) -> bool {
+    out.clear();
+    if name.count == 0 || name.count > NAME_LIMIT return false;
+    for i: 0..name.count if name[i] == 0 return false;
+    if medium == #char "s" return read_shared(name, offset, size, needed, limit, out);
+    return read_path(name, medium == #char "t", offset, size, needed, limit, out);
+}

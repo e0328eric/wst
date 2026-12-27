@@ -1,6 +1,6 @@
 //! A private cmap lets std/Gui rasterize shaped OpenType glyph IDs through its
 //! ordinary font cache. The installed font and its Unicode cmap stay unchanged.
-G :: #import "Gui";
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
 #if OUT.os == .Windows {
     F :: #import "windows_fonts.glo";
 } else {
@@ -74,4 +74,68 @@ create :: (data: *const F.Font_Data, height: f32, scale: f32) -> G.Font {
     for i: 0..10 checksum += cast(u64) be32(mapping + 4 * i);
     put32(output + cmap + 4, cast(u32) checksum);
     return G.font_from_bytes(view(cast([*]const u8) output, size), height, scale);
+}
+
+/// The horizontal extent of a glyph's ink from its origin, in font units.
+Glyph_Ink :: struct {
+    left: s32;
+    right: s32;
+    // CFF outlines store no bounds: the extent is then the glyph's advance.
+    measured: bool;
+}
+
+glyph_ink :: (data: *const F.Font_Data, glyph: u16) -> Glyph_Ink {
+    result: Glyph_Ink;
+    size := cast(ssize) data.bytes;
+    if size < 12 return result;
+    source := data.data;
+    count := cast(ssize) be16(source + 4);
+    if 12 + 16 * count > size return result;
+    head, hhea, hmtx, loca, glyf: ssize;
+    hmtx_length, loca_length, glyf_length: ssize;
+    for i: 0..count {
+        table := source + 12 + 16 * i;
+        offset := cast(ssize) be32(table + 8);
+        length := cast(ssize) be32(table + 12);
+        if offset + length > size return result;
+        if tag(table, "head") && length >= 54 head = offset;
+        if tag(table, "hhea") && length >= 36 hhea = offset;
+        if tag(table, "hmtx") {
+            hmtx = offset;
+            hmtx_length = length;
+        }
+        if tag(table, "loca") {
+            loca = offset;
+            loca_length = length;
+        }
+        if tag(table, "glyf") {
+            glyf = offset;
+            glyf_length = length;
+        }
+    }
+    index := cast(ssize) glyph;
+    if head != 0 && loca != 0 && glyf != 0 {
+        start, end: ssize;
+        if be16(source + head + 50) != 0 {
+            if 4 * index + 8 > loca_length return result;
+            start = cast(ssize) be32(source + loca + 4 * index);
+            end = cast(ssize) be32(source + loca + 4 * index + 4);
+        } else {
+            if 2 * index + 4 > loca_length return result;
+            start = 2 * cast(ssize) be16(source + loca + 2 * index);
+            end = 2 * cast(ssize) be16(source + loca + 2 * index + 2);
+        }
+        result.measured = true;
+        // Equal offsets mark a glyph without an outline, such as a space.
+        if end < start + 10 || end > glyf_length return result;
+        result.left = cast(s16) be16(source + glyf + start + 2);
+        result.right = cast(s16) be16(source + glyf + start + 6);
+        return result;
+    }
+    if hhea == 0 || hmtx == 0 return result;
+    last := cast(ssize) be16(source + hhea + 34) - 1;
+    if index > last                               index = last;
+    if index < 0 || 4 * index + 2 > hmtx_length return result;
+    result.right = cast(s32) be16(source + hmtx + 4 * index);
+    return result;
 }

@@ -1,0 +1,354 @@
+//! The frames of one Kitty image, their composition and their playback. Every
+//! image has a root frame that covers it. Other frames can store only the
+//! rectangle that a program sent, drawn over an earlier frame.
+#import "Memory/Raw";
+
+// Drawing a frame draws the frames below it first. Keep that work bounded.
+MAX_CHAIN :: 4;
+// A longer delay than this many milliseconds is a pause, not a late frame.
+CATCH_UP :: 250;
+
+#enable(public);
+
+MAX_FRAMES :: 4096;
+DEFAULT_GAP: s32: 40;
+
+Playback :: enum {
+    Stopped;
+    /// Plays, but waits for more frames after the last one.
+    Loading;
+    Running;
+}
+Frame :: struct {
+    pixels: [..]u8;
+    // The rectangle that `pixels` cover, which may reach beyond the image.
+    x: s32;
+    y: s32;
+    w: s32;
+    h: s32;
+    key: u32;
+    // The key of the frame below, or zero for the background color.
+    base: u32;
+    background: u32;
+    blend: bool;
+    // Milliseconds on screen. Playback skips a frame without any.
+    gap: s32;
+}
+Film :: struct {
+    width: s32;
+    height: s32;
+    // The root frame comes first and always covers the image.
+    frames: [..]Frame;
+    current: ssize;
+    // The current frame in full, unless its own pixels are that already.
+    canvas: [..]u8;
+    last_key: u32;
+    playback: Playback;
+    // Rounds to play (zero: no limit) and rounds played.
+    rounds: s64;
+    round: s64;
+    shown_at: u64;
+    // The gap of the current frame starts with the next tick.
+    restart: bool = true;
+    // Its gap is over, but there is no next frame yet.
+    waiting: bool;
+}
+
+#disable(public);
+
+find :: (film: *Film, key: u32) -> ssize {
+    for i: 0..film.frames.count if film.frames[i].key == key return i;
+    return -1;
+}
+whole :: (film: *Film, frame: *Frame) -> bool {
+    return frame.base == 0 && !frame.blend && frame.x == 0 && frame.y == 0 &&
+        frame.w == film.width && frame.h == film.height;
+}
+full_bytes :: (film: *Film) -> ssize {
+    return cast(ssize) film.width * cast(ssize) film.height * 4;
+}
+
+// Makes room for a picture that the caller draws in full.
+prepare :: (film: *Film, pixels: *[..]u8) {
+    pixels.reserve(full_bytes(film));
+    pixels.count = full_bytes(film);
+}
+
+// Straight alpha, as in the pixels of images.
+blend_pixel :: (dst: [*]u8, src: [*]const u8) #inline,always {
+    a := cast(u32) src[3];
+    if a == 0 return;
+    if a == 255 {
+        for c: 0..4 dst[c] = src[c];
+        return;
+    }
+    rest := cast(u32) dst[3] * (255 - a);
+    total := a * 255 + rest;
+    for c: 0..3 dst[c] = cast(u8)(
+        (cast(u32) src[c] * a * 255 + cast(u32) dst[c] * rest + total / 2) / total
+    );
+    dst[3] = cast(u8)((total + 127) / 255);
+}
+
+// Draws a rectangle of `src`, `src_w` pixels wide, onto a picture of the film.
+// Parts outside the picture are left out.
+draw :: (
+    film: *Film,
+    canvas: [*]u8,
+    src: [*]const u8,
+    src_w: s32,
+    sx: s32,
+    sy: s32,
+    x: s32,
+    y: s32,
+    w: s32,
+    h: s32,
+    blend: bool
+) {
+    columns := w;
+    lines := h;
+    if columns > film.width - x columns = film.width - x;
+    if lines > film.height - y  lines = film.height - y;
+    if columns <= 0             return;
+    for line: 0..cast(ssize) lines {
+        from := src + ((cast(ssize) sy + line) * cast(ssize) src_w + cast(ssize) sx) * 4;
+        to := canvas + ((cast(ssize) y + line) * cast(ssize) film.width + cast(ssize) x) * 4;
+        if blend for i: 0..cast(ssize) columns blend_pixel(to + i * 4, from + i * 4);
+        else _ := mem_copy(cast(*void) to, cast(*const void) from, cast(ssize) columns * 4);
+    }
+}
+
+// Draws frame `index` in full on `canvas`, which has the size of the image.
+render :: (film: *Film, index: ssize, canvas: [*]u8) {
+    frame := &film.frames[index];
+    if frame.base != 0 render(film, find(film, frame.base), canvas);
+    else if !whole(film, frame) {
+        for i: 0..full_bytes(film) canvas[i] = cast(u8)(
+            (frame.background >> cast(u32)(24 - i % 4 * 8)) & 255
+        );
+    }
+    draw(
+        film,
+        canvas,
+        frame.pixels.data,
+        frame.w,
+        0,
+        0,
+        frame.x,
+        frame.y,
+        frame.w,
+        frame.h,
+        frame.blend
+    );
+}
+
+// Makes a frame independent of the frames below it.
+flatten :: (film: *Film, index: ssize) {
+    if whole(film, &film.frames[index]) return;
+    pixels: [..]u8;
+    prepare(film, &pixels);
+    render(film, index, pixels.data);
+    frame := &film.frames[index];
+    frame.pixels.reset();
+    frame.pixels = pixels;
+    frame.x = 0;
+    frame.y = 0;
+    frame.w = film.width;
+    frame.h = film.height;
+    frame.base = 0;
+    frame.blend = false;
+}
+
+// A frame starts as a copy of the frame below it, so later changes to that
+// one must not show through.
+isolate :: (film: *Film, index: ssize) {
+    key := film.frames[index].key;
+    for i: 0..film.frames.count if film.frames[i].base == key flatten(film, i);
+}
+
+dependents :: (film: *Film, index: ssize) -> ssize {
+    key := film.frames[index].key;
+    count: ssize;
+    for i: 0..film.frames.count if film.frames[i].base == key count += 1;
+    return count;
+}
+
+too_deep :: (film: *Film, base: ssize, w: s32, h: s32) -> bool {
+    area := cast(s64) w * cast(s64) h;
+    limit := cast(s64) film.width * cast(s64) film.height * 2;
+    at := base;
+    for 0..MAX_CHAIN {
+        frame := &film.frames[at];
+        area += cast(s64) frame.w * cast(s64) frame.h;
+        if area > limit    return true;
+        if frame.base == 0 return false;
+        at = find(film, frame.base);
+    }
+    return true;
+}
+
+playable :: (film: *Film) -> bool {
+    if film.playback == .Stopped || film.frames.count < 2 return false;
+    if film.rounds != 0 && film.round >= film.rounds      return false;
+    for i: 0..film.frames.count if film.frames[i].gap > 0 return true;
+    return false;
+}
+
+#enable(public);
+
+/// Takes the pixels of the root frame.
+start :: (film: *Film, pixels: *[..]u8, width: s32, height: s32) {
+    film.width = width;
+    film.height = height;
+    film.last_key = 1;
+    root: Frame = .{ .w = width, .h = height, .key = 1 };
+    root.pixels = pixels.take();
+    film.frames.push(root);
+}
+release :: (film: *Film) {
+    for i: 0..film.frames.count film.frames[i].pixels.reset();
+    film.frames.reset();
+    film.canvas.reset();
+    fresh: Film;
+    film.* = fresh;
+}
+
+/// Storage of all frames but the root.
+extra_bytes :: (film: *Film) -> ssize {
+    total: ssize;
+    for i: 1..film.frames.count total += film.frames[i].pixels.count;
+    return total;
+}
+
+/// The most storage that adding a frame (`index` -1) or changing one can take.
+growth :: (film: *Film, index: ssize) -> ssize {
+    if index < 0 return full_bytes(film);
+    return (dependents(film, index) + 1) * full_bytes(film);
+}
+
+/// The current frame in full. Valid until the film changes.
+picture :: (film: *Film) -> [*]const u8 {
+    if whole(film, &film.frames[film.current]) return film.frames[film.current].pixels.data;
+    return film.canvas.data;
+}
+/// Prepares `picture` after the current frame or its contents changed.
+refresh :: (film: *Film) {
+    if whole(film, &film.frames[film.current]) return;
+    prepare(film, &film.canvas);
+    render(film, film.current, film.canvas.data);
+}
+
+/// Appends a frame: a rectangle over a copy of frame `base`, or over a color.
+add :: (film: *Film, frame: *Frame, base: ssize) {
+    film.last_key += 1;
+    added := frame.*;
+    added.pixels = frame.pixels.take();
+    added.key = film.last_key;
+    added.base = 0;
+    if base >= 0 added.base = film.frames[base].key;
+    covers := added.x == 0 && added.y == 0 && added.w == film.width && added.h == film.height;
+    if covers && (!added.blend || (base < 0 && added.background == 0)) {
+        added.base = 0;
+        added.blend = false;
+    }
+    film.frames.push(added);
+    if added.base != 0 && too_deep(film, base, added.w, added.h)
+        flatten(film, film.frames.count - 1);
+}
+
+/// Draws a rectangle onto an existing frame.
+edit :: (film: *Film, index: ssize, change: *Frame) {
+    isolate(film, index);
+    flatten(film, index);
+    draw(
+        film,
+        film.frames[index].pixels.data,
+        change.pixels.data,
+        change.w,
+        0,
+        0,
+        change.x,
+        change.y,
+        change.w,
+        change.h,
+        change.blend
+    );
+}
+
+/// Copies a rectangle from one frame onto another. Within one frame, the two
+/// rectangles must not overlap.
+compose :: (
+    film: *Film,
+    source: ssize,
+    target: ssize,
+    sx: s32,
+    sy: s32,
+    x: s32,
+    y: s32,
+    w: s32,
+    h: s32,
+    blend: bool
+) {
+    isolate(film, target);
+    flatten(film, target);
+    pixels: [..]u8;
+    defer pixels.reset();
+    from := film.frames[source].pixels.data;
+    if !whole(film, &film.frames[source]) {
+        prepare(film, &pixels);
+        render(film, source, pixels.data);
+        from = pixels.data;
+    }
+    draw(film, film.frames[target].pixels.data, from, film.width, sx, sy, x, y, w, h, blend);
+}
+
+/// Removes a frame, but never the only one. The second frame follows a removed
+/// root. Returns whether another picture is current now.
+remove :: (film: *Film, index: ssize) -> bool {
+    if film.frames.count < 2 return false;
+    isolate(film, index);
+    if index == 0 flatten(film, 1);
+    removed := film.frames.remove(index);
+    removed.pixels.reset();
+    changed := index == film.current;
+    if index < film.current || film.current == film.frames.count film.current -= 1;
+    if changed                                                   film.restart = true;
+    return changed;
+}
+
+/// Moves playback on to the time `now`, in milliseconds. Returns the time until
+/// the next frame, or -1 if none will follow without a new command.
+tick :: (film: *Film, now: u64, changed: *bool) -> s64 {
+    if !playable(film) return -1;
+    if film.restart {
+        film.restart = false;
+        film.waiting = false;
+        film.shown_at = now;
+    }
+    // Late by several short frames: show only the last of them.
+    for 0..film.frames.count {
+        due := film.shown_at + cast(u64) film.frames[film.current].gap;
+        if now < due return cast(s64)(due - now);
+        next := film.current;
+        while true {
+            next += 1;
+            if next == film.frames.count {
+                if film.playback == .Loading {
+                    film.waiting = true;
+                    return -1;
+                }
+                film.round += 1;
+                if film.rounds != 0 && film.round >= film.rounds return -1;
+                next = 0;
+            }
+            if film.frames[next].gap > 0 break;
+        }
+        if next != film.current changed.* = true;
+        film.current = next;
+        film.shown_at = due;
+        if film.waiting || now - due > CATCH_UP film.shown_at = now;
+        film.waiting = false;
+    }
+    film.shown_at = now;
+    return cast(s64) film.frames[film.current].gap;
+}

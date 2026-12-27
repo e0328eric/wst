@@ -124,6 +124,10 @@ open :: (book: *Book, id: s32, cfg: *const C.Config, command: str, cols: s32, ro
     return open_launch(book, id, cfg, &launch, cols, rows);
 }
 
+special_colors :: (cfg: *const C.Config) -> T.Special_Colors {
+    return .{ cfg.selection_bg, cfg.selection_fg, cfg.cursor, cfg.cursor_text };
+}
+
 open_launch :: (
     book: *Book,
     id: s32,
@@ -142,6 +146,7 @@ open_launch :: (
     fresh.launch = H.clone(launch);
     T.init(&fresh.terminal, cols, rows, cfg.scrollback, cfg.foreground, cfg.background);
     T.set_palette(&fresh.terminal, &cfg.palette);
+    T.set_special_colors(&fresh.terminal, special_colors(cfg));
     book.panes[id - 1] = fresh;
     return true;
 }
@@ -211,6 +216,12 @@ rows :: (layout: L.Layout, ch: s32) -> s32 {
     return bound(cast(s32) layout.viewport_height / ch, 1, 256);
 }
 
+/// Tells the terminal model and the programs of a pane the cell size.
+set_cell_size :: (p: *Pane, cw: s32, ch: s32) {
+    T.set_cell_size(&p.terminal, cw, ch);
+    P.pty_cell_size(p.handle, cw, ch);
+}
+
 /// Recompute all tabs, including hidden children, after a resize or zoom.
 resize :: (book: *Book, workspace: *const M.Workspace, base: L.Layout, cw: s32, ch: s32) -> bool {
     geometry(workspace, base, &book.rects);
@@ -221,7 +232,6 @@ resize :: (book: *Book, workspace: *const M.Workspace, base: L.Layout, cw: s32, 
         next := pane_layout(base, book.rects[i]);
         cols := columns(next, cw);
         line_count := rows(next, ch);
-        T.set_cell_size(&p.terminal, cw, ch);
         if cols != p.terminal.cols || line_count != p.terminal.rows {
             _ := P.pty_select(p.handle);
             code: s32;
@@ -229,6 +239,7 @@ resize :: (book: *Book, workspace: *const M.Workspace, base: L.Layout, cw: s32, 
             T.resize(&p.terminal, cols, line_count);
             p.selection.active = false;
         }
+        set_cell_size(p, cw, ch);
         p.layout = next;
         p.selection.dragging = false;
         p.scroll_dragging = false;

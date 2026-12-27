@@ -44,9 +44,14 @@ require_gui_sdk :: () {
             "Gui/Window.glo",
             "text_preedit ::",
             "input method composition (text_preedit, set_text_cursor)"
-        ]
+        ],
+        .["Gui/native/platform.h", "platform_set_cursor", "the RGFW window backend on Linux"]
     ];
     for feature: features {
+        // Only the Linux backend is built on RGFW.
+        #if OUT.os == .Windows {
+            if feature[1] == "platform_set_cursor" continue;
+        }
         if read_file(path_join(GLOSSO_STANDARD_DIRECTORY, feature[0])) == {
         case .Ok(source);
             defer source.free();
@@ -115,7 +120,7 @@ compile :: (root: str, source: str, name: str, gui: bool) {
     options.output = .Executable;
     options.output_directory = path_join(root, "build");
     options.output_name = name;
-    options.optimization_level = .Ozz;
+    options.optimization_level = .O3;
     // The same SDK whose Gui features require_gui_sdk checked.
     options.add_compiler_arg(tprint("--std={}", GLOSSO_STANDARD_DIRECTORY));
     options.add_compiler_arg(tprint("--cache-dir={}", path_join(root, "build/cache")));
@@ -170,6 +175,11 @@ execute :: (root: str, executable: str, args: []const str) {
     case .Err(error);
         if error.child.valid _ := error.child.close();
         print("wst build: could not run {}\n", executable);
+        #if OUT.abi == .Musl {
+            print(
+                "wst build: musl programs run only where the musl loader and libraries are installed\n"
+            );
+        }
         exit(1);
     }
 }
@@ -296,14 +306,16 @@ task :: () {
         usage();
         exit(1);
     }
-    #if EXEC.os == .Linux && OUT.os == .Linux && EXEC.cpu == OUT.cpu && OUT.abi == .Gnu {
+    #if EXEC.os == .Linux && OUT.os == .Linux && EXEC.cpu == OUT.cpu && (
+        OUT.abi == .Gnu || OUT.abi == .Musl
+    ) {
         if action == "release" {
             print("wst release packages the Windows build; run it with Windows x64 MSVC Glosso\n");
             exit(1);
         }
     } else {
         #if EXEC.os != .Windows || EXEC.cpu != .X86_64 || OUT.os != .Windows || OUT.cpu != .X86_64 {
-            print("wst build tasks require native Windows x64 MSVC or Linux GNU Glosso\n");
+            print("wst build tasks require native Windows x64 MSVC or Linux GNU or musl Glosso\n");
             exit(1);
         }
     }

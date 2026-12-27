@@ -861,6 +861,8 @@ pty_resize :: (cols: s32, rows: s32) -> s32 {
     }
     return 1;
 }
+/// ConPTY tells programs the size of the terminal in cells only.
+pty_cell_size :: (id: s32, width: s32, height: s32) {}
 pty_status :: (code: *s32) -> s32 {
     runtime_only();
     value := slot_table()[selected].active;

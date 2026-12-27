@@ -1,4 +1,4 @@
-//! Bounded decoding of Kitty direct-transfer chunks into straight RGBA8.
+//! Bounded decoding of Kitty image data into straight RGBA8 or palette indices.
 Deflate :: #import "Archive/Deflate";
 #import "Image/Core";
 #import "Image/Png";
@@ -27,7 +27,6 @@ base64_digit :: (b: u8) -> s32 {
 /// Appends one chunk, accepting padded or unpadded final quanta. An invalid
 /// chunk leaves the logical contents of the transmission unchanged.
 base64 :: (src: str, dst: *[..]u8) -> bool {
-    if src.count > 4096 return false;
     n := src.count;
     while n > 0 && src[n - 1] == 61 n -= 1;
     padding := src.count - n;
@@ -96,8 +95,31 @@ read_be32 :: (data: []const u8, offset: ssize) -> u32 {
 
 #enable(public);
 
-/// Decodes an assembled transfer. On success the caller owns the RGBA buffer
-/// and receives the actual image dimensions; failures preserve all outputs.
+/// The size of raw pixels, or zero for a PNG, whose data tells it.
+raw_bytes :: (format: u32, width: u32, height: u32) -> ssize {
+    if format == 100 return 0;
+    return cast(ssize) width * cast(ssize) height * cast(ssize)(format / 8);
+}
+
+/// Checks what a command says about its data, before there is any.
+check :: (format: u32, width: u32, height: u32, compressed: bool, expected_size: u32) -> str {
+    if format == 100 {
+        if !compressed               return "";
+        if expected_size == 0        return "EINVAL:compressed PNG requires S";
+        if expected_size > MAX_BYTES return "EFBIG:inflated image exceeds limit";
+        return "";
+    }
+    if format != 8 && format != 16 && format != 24 && format != 32
+        return "ENOTSUP:unsupported image format";
+    if width == 0 || height == 0 return "EINVAL:missing image dimensions";
+    if width > MAX_AXIS || height > MAX_AXIS || width > (MAX_BYTES / 4) / height
+        return "EFBIG:image dimensions exceed limit";
+    return "";
+}
+
+/// Decodes an assembled transfer. On success the caller owns the buffer and
+/// receives the actual image dimensions; failures preserve all outputs. The
+/// buffer holds RGBA, or for the formats 8 and 16 the palette indices as sent.
 decode :: (
     data: []const u8,
     format: u32,
@@ -111,22 +133,15 @@ decode :: (
 ) -> str {
     if data.count == 0        return "EINVAL:empty image payload";
     if data.count > MAX_BYTES return "EFBIG:image payload exceeds limit";
+    error := check(format, width, height, compressed, expected_size);
+    if error != "" return error;
     png := format == 100;
-    if !png && format != 24 && format != 32 return "ENOTSUP:unsupported image format";
-
-    expected := cast(ssize) expected_size;
-    if !png {
-        if width == 0 || height == 0 return "EINVAL:missing image dimensions";
-        if width > MAX_AXIS || height > MAX_AXIS || width > (MAX_BYTES / 4) / height
-            return "EFBIG:image dimensions exceed limit";
-        expected = cast(ssize) width * cast(ssize) height * cast(ssize)(format / 8);
-    }
+    expected := raw_bytes(format, width, height);
+    if png expected = cast(ssize) expected_size;
     bytes := data;
     inflated: [..]u8;
     defer inflated.reset();
     if compressed {
-        if expected < 1         return "EINVAL:compressed PNG requires S";
-        if expected > MAX_BYTES return "EFBIG:inflated image exceeds limit";
         inflated.reserve(expected);
         inflated.count = expected;
         if !inflate_zlib(data, inflated.view()) return "EINVAL:invalid compressed image";
@@ -152,21 +167,21 @@ decode :: (
     }
     if bytes.count != expected return "EINVAL:pixel data size does not match dimensions";
     result: [..]u8;
-    if format == 32 && compressed {
+    if format != 24 && compressed {
         result = value_take(&inflated);
+    } else if format != 24 {
+        result.reserve(expected);
+        result.count = expected;
+        _ := mem_copy(cast(*void) result.data, cast(*const void) bytes.data, expected);
     } else {
         count := cast(ssize) width * cast(ssize) height;
         result.reserve(count * 4);
         result.count = count * 4;
-        if format == 32 {
-            _ := mem_copy(cast(*void) result.data, cast(*const void) bytes.data, result.count);
-        } else {
-            for i: 0..count {
-                result[i * 4] = bytes[i * 3];
-                result[i * 4 + 1] = bytes[i * 3 + 1];
-                result[i * 4 + 2] = bytes[i * 3 + 2];
-                result[i * 4 + 3] = 255;
-            }
+        for i: 0..count {
+            result[i * 4] = bytes[i * 3];
+            result[i * 4 + 1] = bytes[i * 3 + 1];
+            result[i * 4 + 2] = bytes[i * 3 + 2];
+            result[i * 4 + 3] = 255;
         }
     }
     pixels.reset();

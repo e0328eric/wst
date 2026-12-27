@@ -1,0 +1,175 @@
+//! Draws Unicode placeholders, animations and indexed images through the terminal
+//! parser and the Gui renderer.
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+R :: #import "../src/gui_render.glo";
+T :: #import "../src/terminal.glo";
+P :: #import "../src/platform_types.glo";
+#import "File_System/File";
+#import "Io";
+
+X: s32 :: 32;
+Y: s32 :: 32;
+SIZE: s32 :: 16;
+COLS: s32 :: 8;
+ROWS: s32 :: 4;
+RED: u32 :: 16#ff0000;
+GREEN: u32 :: 16#00ff00;
+BLUE: u32 :: 16#0000ff;
+WHITE: u32 :: 16#ffffff;
+BACK: u32 :: 16#203040;
+CURSOR: u32 :: 16#ffcc66;
+
+check :: (ok: bool, message: str) {
+    if !ok {
+        print("FAIL: {}\n", message);
+        exit(1);
+    }
+}
+little32 :: (data: str, at: ssize) -> u32 {
+    return cast(u32) data[at] | (cast(u32) data[at + 1] << 8) |
+        (cast(u32) data[at + 2] << 16) | (cast(u32) data[at + 3] << 24);
+}
+
+// The color at the center of a cell, which text and cursors would change.
+draw :: (window: G.Window, t: *T.Terminal, cursor: bool = false) -> [32]u32 {
+    check(G.update_window_events(window), "pump input");
+    cells: [32]P.Render_Cell;
+    for y: cast(s32) 0..ROWS for x: cast(s32) 0..COLS {
+        c := T.visible_cell(t, x, y);
+        cells[y * COLS + x] = .{ c.codepoint, c.fg, c.bg, c.flags, c.underline_color };
+    }
+    check(R.frame_begin(BACK), "begin frame");
+    T.anchor_images(t);
+    visible: s32;
+    if cursor visible = 1;
+    R.grid_clipped(
+        X,
+        Y,
+        COLS,
+        ROWS,
+        SIZE,
+        SIZE,
+        cast([*]const P.Render_Cell) &cells,
+        t.cursor_x,
+        t.cursor_y,
+        visible,
+        CURSOR,
+        COLS * SIZE,
+        ROWS * SIZE,
+        ?&t.graphics,
+        t.view_offset
+    );
+    path := "build/kitty_placeholder.bmp";
+    check(R.snapshot(path) != 0, R.error_message());
+    R.frame_end();
+    result: [32]u32;
+    if read_file(path, 16 * 1024 * 1024) == {
+    case .Ok(bitmap);
+        defer bitmap.free();
+        width := cast(ssize) little32(bitmap, 18);
+        start := cast(ssize) little32(bitmap, 10);
+        for y: 0..cast(ssize) ROWS for x: 0..cast(ssize) COLS {
+            px := cast(ssize) X + x * cast(ssize) SIZE + cast(ssize) SIZE / 2;
+            py := cast(ssize) Y + y * cast(ssize) SIZE + cast(ssize) SIZE / 2;
+            result[y * cast(ssize) COLS + x] = little32(bitmap, start + (width * py + px) * 4) & 16#ffffff;
+        }
+    case .Err;
+        check(false, "read the rendered bitmap");
+    }
+    return result;
+}
+
+// Images whose pixels change while their placement stays.
+moving_images :: (window: G.Window, t: *T.Terminal) {
+    // A red image with a green and a blue frame, on a cell and in a placeholder.
+    T.feed(t, "\x1bc\x1b_Ga=T,q=2,i=7,c=1,r=1,C=1,f=24,s=1,v=1;/wAA\x1b\\");
+    T.feed(t, "\x1b_Ga=p,U=1,q=2,i=7,p=1,c=1,r=1\x1b\\\x1b[2;4H\x1b[38;5;7m\u{10EEEE}\u{0305}\u{0305}\x1b[m");
+    T.feed(t, "\x1b_Ga=f,q=2,i=7,z=50,f=24,s=1,v=1;AP8A\x1b\\\x1b_Ga=f,q=2,i=7,z=50,f=24,s=1,v=1;AAD/\x1b\\");
+    // Another image one cell right of the placeholder and one below.
+    T.feed(t, "\x1b_Ga=T,q=2,i=8,P=7,Q=1,H=1,V=1,c=1,r=1,f=24,s=1,v=1;////\x1b\\");
+    T.feed(t, "\x1b_Ga=a,i=7,r=1,z=50,s=3\x1b\\");
+    changed: bool;
+    now: u64 = 1000;
+    for color: .[RED, GREEN, BLUE, RED, GREEN] {
+        check(T.animate_images(t, now, &changed) == 50, "time to the next frame");
+        shown := draw(window, t);
+        check(shown[0] == color && shown[11] == color, "every placement shows the current frame");
+        check(shown[20] == WHITE && shown[1] == BACK, "an image placed relative to a placeholder");
+        now += 50;
+    }
+    // Palette color 1 and the default background, on two cells.
+    T.feed(t, "\x1bc\x1b_Ga=T,q=2,i=9,c=2,r=1,C=1,f=8,s=2,v=1;Afg=\x1b\\");
+    palette := t.palette;
+    palette[1] = RED;
+    T.set_palette(t, &palette);
+    shown := draw(window, t);
+    check(shown[0] == RED && shown[1] == BACK, "an indexed image");
+    palette[1] = GREEN;
+    T.set_palette(t, &palette);
+    T.set_default_colors(t, WHITE, BLUE);
+    shown = draw(window, t);
+    check(shown[0] == GREEN && shown[1] == BLUE, "an indexed image in new colors");
+}
+
+main :: () {
+    window := G.create_window(300, 150, "wst placeholder test", .Hidden | .High_Dpi);
+    check(G.window_valid(window), "create hidden window");
+    defer G.destroy_window(window);
+    R.bind_window(window);
+    defer R.close();
+    prepared: R.Prepared;
+    check(R.prepare("monospace", 12, G.content_scale(window), &prepared), R.error_message());
+    R.commit(&prepared);
+    R.set_focus(true);
+    check(G.update_window_events(window), "pump input");
+
+    t: T.Terminal;
+    T.init(&t, COLS, ROWS, 8, WHITE, BACK);
+    defer T.release(&t);
+    T.set_cell_size(&t, SIZE, SIZE);
+    // Two by two pixels, red and green over blue and white, on two by two cells.
+    T.feed(&t, "\x1b_Ga=T,U=1,q=2,i=1193046,p=1,c=2,r=2,f=24,s=2,v=2;/wAAAP8AAAD/////\x1b\\");
+    none := draw(window, &t);
+    for color: none check(color == BACK, "a virtual placement alone draws nothing");
+    // The text color 18;52;86 is image 1193046. The second row has no column marks.
+    T.feed(&t, "\x1b[1;3H\x1b[38;2;18;52;86m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}");
+    T.feed(&t, "\x1b[2;3H\u{10EEEE}\u{030D}\u{10EEEE}\x1b[m");
+    shown := draw(window, &t);
+    check(
+        shown[2] == RED && shown[3] == GREEN && shown[10] == BLUE && shown[11] == WHITE,
+        "placeholders show their cells of the image"
+    );
+    check(
+        shown[1] == BACK && shown[4] == BACK && shown[18] == BACK,
+        "the image stays inside its placeholders"
+    );
+    T.feed(&t, "\x1b[1;3H");
+    shown = draw(window, &t, true);
+    check(shown[2] == CURSOR && shown[3] == GREEN, "a cursor covers only its own image cell");
+    // Text over one cell, a scrolled line, and a stray cell of the image.
+    T.feed(&t, "\x1b[1;3H \x1b[4;1H\n\x1b[4;6H\x1b[38;2;18;52;86;58;5;1m\u{10EEEE}\u{030D}\u{0305}\x1b[m");
+    shown = draw(window, &t);
+    check(
+        shown[2] == BLUE && shown[3] == WHITE && shown[29] == BLUE && shown[28] == BACK && shown[30] == BACK,
+        "the image follows scrolled text, and any single cell can show its part"
+    );
+    T.scroll_view(&t, 1);
+    shown = draw(window, &t);
+    check(shown[2] == BACK && shown[3] == GREEN && shown[10] == BLUE, "scrollback keeps the rest");
+    T.scroll_view(&t, -1);
+    T.feed(&t, "\x1b[4;6H\x1b[38;2;18;52;86;58;5;2m\u{10EEEE}\u{030D}\u{0305}\x1b[m");
+    check(draw(window, &t)[29] == BACK, "a placeholder for another placement shows nothing");
+    T.feed(&t, "\x1b_Ga=d,d=I,i=1193046,q=2\x1b\\");
+    none = draw(window, &t);
+    for color: none check(color == BACK, "placeholders of a deleted image are blank");
+    // Black and white columns, two source pixels to each screen pixel.
+    T.feed(&t, "\x1bc\x1b_Ga=T,U=1,q=2,i=7,c=1,r=1,f=24,s=32,v=32;");
+    for i: 0..512 T.feed(&t, "AAAA////");
+    T.feed(&t, "\x1b\\\x1b[38;5;7m\u{10EEEE}\x1b[m");
+    gray := draw(window, &t)[0] & 255;
+    check(gray > 64 && gray < 224, "shrinking an image blends its pixels instead of skipping some");
+    moving_images(window, &t);
+    print(
+        "placeholder tests passed: cells, inheritance, cursor, scrolling, placements, deletion, animation and colors.\n"
+    );
+}

@@ -1,12 +1,15 @@
-//! Streaming UTF-8/VT terminal model. No window or operating-system dependencies.
+//! Streaming UTF-8/VT terminal model. No window dependencies, and none on the
+//! operating system but for images that programs pass in files or shared memory.
 //! Coordinates are zero based; callers consume replies then call replies.clear().
 #import "Format";
 #import "Unicode";
 Colors :: #import "colors.glo";
 Kitty :: #import "kitty_store.glo";
+Placeholder :: #import "kitty_placeholder.glo";
 
-// An APC carries at most 4096 base64 bytes plus its control keys.
-KITTY_FRAME_LIMIT :: 8192;
+// The protocol allows 4096 bytes of data in one APC, but Kitty's own tools send
+// up to 131072.
+KITTY_FRAME_LIMIT :: 1024 * 1024;
 GROUND :: 0;
 ESCAPE :: 1;
 CSI :: 2;
@@ -44,6 +47,14 @@ Cell :: struct #c_call {
     underline_color: u32 = Colors.UNDERLINE_DEFAULT;
 }
 
+/// Colors that only the window uses, but that indexed images can show.
+Special_Colors :: struct {
+    selection_bg: u32;
+    selection_fg: u32;
+    cursor: u32;
+    cursor_text: u32;
+}
+
 Terminal :: struct {
     cols: s32;
     rows: s32;
@@ -75,6 +86,7 @@ Terminal :: struct {
     default_fg: u32;
     default_bg: u32;
     palette: [16]u32;
+    special_colors: Special_Colors;
     fg: u32;
     bg: u32;
     attributes: u32;
@@ -110,6 +122,7 @@ Terminal :: struct {
     argc: s32 = 1;
     private_mode: bool;
     intermediate: bool;
+    secondary: bool; // The CSI began with ">", as terminal identity queries do.
     osc: [..]u8;
     utf_value: u32;
     utf_min: u32;
@@ -132,8 +145,15 @@ init :: (t: *Terminal, cols: s32, rows: s32, scrollback: s32, fg: u32, bg: u32) 
     t.history_limit = term_clamp(scrollback, 0, 10000);
     t.cursor_visible = true;
     t.autowrap = true;
+    t.special_colors = .{ fg, bg, fg, bg };
+    term_image_colors(t);
     resize(t, cols, rows);
     term_save(t);
+}
+
+set_special_colors :: (t: *Terminal, colors: Special_Colors) {
+    t.special_colors = colors;
+    term_image_colors(t);
 }
 
 set_cell_size :: (t: *Terminal, width: s32, height: s32) {
@@ -170,6 +190,7 @@ set_default_colors :: (t: *Terminal, fg: u32, bg: u32) {
         if (t.history[i].flags & CELL_DEFAULT_FG) != 0 t.history[i].fg = fg;
         if (t.history[i].flags & CELL_DEFAULT_BG) != 0 t.history[i].bg = bg;
     }
+    term_image_colors(t);
 }
 
 /// Recolor indexed ANSI output while retaining literal RGB colors and text.
@@ -199,6 +220,7 @@ set_palette :: (t: *Terminal, palette: *const [16]u32) {
         &t.history[i].fg,
         &t.history[i].bg
     );
+    term_image_colors(t);
 }
 
 /// Change the retained scrollback limit without resetting the active terminal.
@@ -261,6 +283,8 @@ begin_session :: (t: *Terminal) {
     next.default_fg = t.default_fg;
     next.default_bg = t.default_bg;
     next.palette = t.palette;
+    next.special_colors = t.special_colors;
+    next.graphics.colors = t.graphics.colors;
     next.fg = t.default_fg;
     next.bg = t.default_bg;
     next.attributes = CELL_DEFAULT_FG | CELL_DEFAULT_BG;
@@ -341,6 +365,47 @@ resize :: (t: *Terminal, cols: s32, rows: s32) {
     t.top = 0;
     t.bottom = height - 1;
     t.pending_wrap = false;
+}
+
+/// The image cell that a placeholder cell shows. Its colors number the image
+/// and the placement: a palette index or an RGB value stands for itself, and a
+/// default color for zero.
+placeholder_tile :: (
+    codepoint: u32,
+    fg: u32,
+    flags: u32,
+    underline_color: u32,
+    left: Placeholder.Tile
+) -> Placeholder.Tile {
+    image := fg & 16#ffffff;
+    if      (flags & CELL_DEFAULT_FG) != 0 image = 0;
+    else if (flags & CELL_INDEXED_FG) != 0 image = (flags & CELL_FG_INDEX_MASK) >> 9;
+    placement := underline_color;
+    if      placement == Colors.UNDERLINE_DEFAULT placement = 0;
+    else if placement >= Colors.UNDERLINE_INDEXED placement -= Colors.UNDERLINE_INDEXED;
+    return Placeholder.tile(codepoint, image, placement, left);
+}
+
+/// Tells the image store where the placeholders are, if an image placed relative
+/// to them depends on it. Call this before drawing.
+anchor_images :: (t: *Terminal) {
+    if !Kitty.needs_anchors(&t.graphics) return;
+    Kitty.unanchor(&t.graphics);
+    for y: 0..t.rows _ := term_anchor_row(t, cast(s32) y, cast(s32) y - t.view_offset);
+    // The top of an image may have left the view, by the rows it can have.
+    if t.alternate return;
+    offset := t.view_offset;
+    while t.view_offset < t.history_count && t.view_offset < offset + Placeholder.MAX_ROWS {
+        t.view_offset += 1;
+        if !term_anchor_row(t, 0, -t.view_offset) break;
+    }
+    t.view_offset = offset;
+}
+
+/// Moves the animations in view on to the time `now`, in milliseconds. Returns
+/// the time until the next frame, or -1 if no animation is playing in view.
+animate_images :: (t: *Terminal, now: u64, changed: *bool) -> s64 {
+    return Kitty.animate(&t.graphics, now, t.rows, t.view_offset, changed);
 }
 
 visible_cell :: (t: *Terminal, x: s32, y: s32) -> Cell {
@@ -644,6 +709,21 @@ term_width :: (u: u32) -> s32 {
     return 1;
 }
 term_print :: (t: *Terminal, u: u32, style: u32 = 0) {
+    if u == Placeholder.CODEPOINT || u == Placeholder.CELL {
+        term_write(t, Placeholder.CELL, 1, 0);
+        return;
+    }
+    if t.last_codepoint == Placeholder.CELL && t.preceding_x >= 0 {
+        number := Placeholder.mark_number(u);
+        if number >= 0 {
+            c := term_get(t, t.preceding_x, t.cursor_y);
+            if Placeholder.is_cell(c.codepoint) {
+                c.codepoint = Placeholder.with_mark(c.codepoint, number);
+                term_set(t, t.preceding_x, t.cursor_y, c);
+            }
+            return;
+        }
+    }
     if u == 16#fe0f || u == 16#fe0e {
         term_variation(t, u);
         return;
@@ -969,6 +1049,7 @@ term_csi :: (t: *Terminal, final: u8) {
         if t.args[0] == 0 term_clear(t, y * t.cols + x, t.rows * t.cols - 1);
         else if t.args[0] == 1 term_clear(t, 0, y * t.cols + x);
         else if t.args[0] == 2 {
+            anchor_images(t);
             term_clear(t, 0, t.rows * t.cols - 1);
             Kitty.clear(&t.graphics, t.rows);
         } else if t.args[0] == 3 {
@@ -1089,9 +1170,46 @@ term_reset :: (t: *Terminal) {
     term_clear(t, 0, t.rows * t.cols - 1);
     term_save(t);
 }
+// Reports the placeholders in row `y` of the view, which is row `line` of the
+// screen. Returns whether there are any.
+term_anchor_row :: (t: *Terminal, y: s32, line: s32) -> bool {
+    left: Placeholder.Tile;
+    found := false;
+    for x: cast(s32) 0..t.cols {
+        c := visible_cell(t, x, y);
+        if !Placeholder.is_cell(c.codepoint) {
+            left = .{};
+            continue;
+        }
+        left = placeholder_tile(c.codepoint, c.fg, c.flags, c.underline_color, left);
+        Kitty.anchor(&t.graphics, left.image, left.placement, x, line);
+        found = true;
+    }
+    return found;
+}
+// Indexed images number the 256 colors of text, but the last eight stand for
+// colors of the terminal. wst has none for links (254), and 255 is reserved.
+term_image_colors :: (t: *Terminal) {
+    colors: [256]u32;
+    for i: cast(s32) 0..248 colors[i] = Colors.indexed(&t.palette, i);
+    special := t.special_colors;
+    last: [8]u32 = .[
+        t.default_bg,
+        t.default_fg,
+        special.selection_bg,
+        special.selection_fg,
+        special.cursor,
+        special.cursor_text,
+        t.default_fg,
+        t.default_fg
+    ];
+    for i: 0..8 colors[248 + i] = last[i];
+    Kitty.recolor(&t.graphics, &colors);
+}
 term_graphics_finish :: (t: *Terminal) {
     columns: s32;
     rows: s32;
+    anchor_images(t);
     Kitty.command(
         &t.graphics,
         cast(str) t.osc.view(),
@@ -1236,6 +1354,7 @@ term_byte :: (t: *Terminal, b: u8) {
             t.argc = 1;
             t.private_mode = false;
             t.intermediate = false;
+            t.secondary = false;
             for i: 0..t.args.count t.args[i] = 0;
         case #char "]";
             t.state = OSC;
@@ -1281,9 +1400,12 @@ term_byte :: (t: *Terminal, b: u8) {
         case 63;
             t.private_mode = true;
         case 32..=47 | 60..=62;
+            t.secondary = b == #char ">" && !t.intermediate;
             t.intermediate = true;
         case 64..=126;
             if !t.intermediate term_csi(t, b);
+            else if t.secondary && b == #char "q" && t.args[0] == 0
+                term_reply(t, "\x1bP>|wst\x1b\\"); // XTVERSION
             t.state = GROUND;
         else;
             t.state = GROUND;

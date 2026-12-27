@@ -1,0 +1,101 @@
+//! Braille patterns are drawn as dots in their cell, whether or not a font has
+//! them, instead of the missing-glyph box.
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+R :: #import "../src/gui_render.glo";
+P :: #import "../src/platform_types.glo";
+#import "Io";
+#import "File_System/File";
+
+BACK: u32 :: 16#203040;
+INK: u32 :: 16#ffffff;
+CURSOR: u32 :: 16#ffcc66;
+CURSOR_INK: u32 :: 16#000000;
+X: s32 :: 16;
+Y: s32 :: 16;
+
+check :: (ok: bool, message: str) {
+    if !ok {
+        print("FAIL: {}\n", message);
+        exit(1);
+    }
+}
+little32 :: (bytes: str, at: ssize) -> u32 {
+    return cast(u32) bytes[at] | (cast(u32) bytes[at + 1] << 8) | (cast(u32) bytes[at + 2] << 16) | (
+        cast(u32) bytes[at + 3] << 24
+    );
+}
+pixel :: (bitmap: str, x: s32, y: s32) -> u32 {
+    stride := cast(ssize) little32(bitmap, 18) * 4;
+    offset := cast(ssize) little32(bitmap, 10);
+    return little32(bitmap, offset + cast(ssize) y * stride + cast(ssize) x * 4) & 16#ffffff;
+}
+count_pixels :: (bitmap: str, x: s32, width: s32, height: s32, value: u32) -> s32 {
+    count: s32;
+    for line: Y..Y + height for column: x..x + width if pixel(bitmap, column, line) == value count += 1;
+    return count;
+}
+
+main :: () {
+    window := G.create_window(400, 160, "wst Braille renderer test", .Hidden | .High_Dpi);
+    check(G.window_valid(window), "create standard Gui window");
+    defer G.destroy_window(window);
+    R.bind_window(window);
+    defer R.close();
+    prepared: R.Prepared;
+    check(R.prepare("monospace", 16, G.content_scale(window), &prepared), R.error_message());
+    R.commit(&prepared);
+    R.set_colors(INK, 16#909090, CURSOR_INK);
+    R.set_focus(true);
+    check(G.update_window_events(window), "pump Gui input");
+    check(R.frame_begin(16#112233), "begin Gui render");
+    cw, ch: s32;
+    R.metrics(&cw, &ch);
+
+    // Every dot alone, then all of them, none, and all under the cursor.
+    cells: [11]P.Render_Cell;
+    for i: 0..8 cells[i] = .{ 16#2800 + (cast(u32) 1 << cast(u32) i), INK, BACK, 0 };
+    cells[8] = .{ 16#28ff, INK, BACK, 0 };
+    cells[9] = .{ 16#2800, INK, BACK, 0 };
+    cells[10] = .{ 16#28ff, INK, BACK, 0 };
+    R.grid(X, Y, 11, 1, cw, ch, cast([*]const P.Render_Cell) &cells, 10, 0, 1, CURSOR);
+    path := "build/braille_render.bmp";
+    check(R.snapshot(path) != 0, R.error_message());
+    R.frame_end();
+    bitmap: str;
+    if read_file(path, 32 * 1024 * 1024) == {
+    case .Ok(data);
+        bitmap = data;
+    case .Err;
+        check(false, "read the rendered bitmap");
+    }
+    defer bitmap.free();
+
+    columns: [8]s32 = .[0, 0, 0, 1, 1, 1, 0, 1];
+    rows: [8]s32 = .[0, 1, 2, 0, 1, 2, 3, 3];
+    dot := count_pixels(bitmap, X, cw, ch, INK);
+    check(dot > 0, "a dot is drawn");
+    for i: 0..8 {
+        left := X + cast(s32) i * cw;
+        check(
+            count_pixels(bitmap, left, cw, ch, INK) == dot &&
+                count_pixels(bitmap, left, cw, ch, BACK) == cw * ch - dot,
+            "all dots have the same size and sharp edges"
+        );
+        for other: 0..8 {
+            x := left + (2 * columns[other] + 1) * cw / 4;
+            y := Y + (2 * rows[other] + 1) * ch / 8;
+            check(
+                (pixel(bitmap, x, y) == INK) == (other == i),
+                "each bit of the codepoint places its own dot"
+            );
+        }
+    }
+    check(count_pixels(bitmap, X + 8 * cw, cw, ch, INK) == 8 * dot, "the dots do not touch");
+    check(count_pixels(bitmap, X + 9 * cw, cw, ch, BACK) == cw * ch, "the empty pattern is blank");
+    check(
+        count_pixels(bitmap, X + 10 * cw, cw, ch, CURSOR_INK) == 8 * dot &&
+            count_pixels(bitmap, X + 10 * cw, cw, ch, CURSOR) == cw * ch - 8 * dot,
+        "dots under the cursor take its text color"
+    );
+    print("Braille renderer tests passed: dot placement, size, blank pattern and cursor.\n");
+}

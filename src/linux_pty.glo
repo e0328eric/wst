@@ -59,10 +59,10 @@ errno_location :: () -> *s32 #foreign libc "__errno_location";
 getpid :: () -> s32 #foreign libc "getpid";
 pthread_create :: (thread: *usize, attributes: usize, start: Thread_Main, argument: usize) -> s32 #foreign libc "pthread_create";
 pthread_detach :: (thread: usize) -> s32 #foreign libc "pthread_detach";
-// Gui's Linux backend: the open GLFW window, if any, and GLFW's event loop.
+// Gui's Linux backend: the open window, if any, and its event loop.
 platform_window :: () -> usize #foreign scene "platform_window";
-glfwWaitEventsTimeout :: (seconds: f64) #foreign scene "glfwWaitEventsTimeout";
-glfwPostEmptyEvent :: () #foreign scene "glfwPostEmptyEvent";
+platform_wait :: (milliseconds: u32) -> bool #foreign scene "platform_wait";
+platform_wake :: () #foreign scene "platform_wake";
 
 O_RDWR :: 2;
 O_NOCTTY :: 256;
@@ -94,6 +94,10 @@ Pty_Session :: struct {
     // command; end of file instead makes it exit without running anything.
     gate: s32 = -1;
     pid: s32;
+    cols: s32;
+    rows: s32;
+    cell_width: s32;
+    cell_height: s32;
     exited: bool;
     exit_code: s32;
     input: [..]u8;
@@ -107,12 +111,15 @@ Pty_Slot :: struct {
 }
 slots: [..]Pty_Slot;
 selected: s32;
+// The cell size in pixels of sessions started from now on.
+new_cell_width: s32;
+new_cell_height: s32;
 error_storage: [2048]u8;
 environment_ready: bool;
 
-// GLFW sleeps in glfwWaitEventsTimeout. While it does, this thread polls the
-// terminals and posts an empty GLFW event when one has output, so shell output
-// wakes the event loop as window input does. Pipes order the hand-off.
+// Gui sleeps in platform_wait. While it does, this thread polls the terminals
+// and wakes it when one has output, so shell output ends the wait as window
+// input does. Pipes order the hand-off.
 waker_started: bool;
 waker_request: [2]s32 = .[-1, -1];
 waker_cancel: [2]s32 = .[-1, -1];
@@ -159,6 +166,10 @@ prepare_environment :: () {
     _ := setenv("TERM".c_string().data, "xterm-256color".c_string().data, 1);
     _ := setenv("COLORTERM".c_string().data, "truecolor".c_string().data, 1);
     _ := setenv("TERM_PROGRAM".c_string().data, "wst".c_string().data, 1);
+    // Claude Code shows images only in terminals it knows by name. This is its
+    // documented switch for others that draw Unicode placeholders, as wst does.
+    // A value the user has set, such as 0, stays.
+    _ := setenv("CLAUDE_CODE_FORCE_TERMINAL_IMAGES".c_string().data, "1".c_string().data, 0);
 }
 
 reap :: (session: *Pty_Session, block_ms: s32) {
@@ -212,7 +223,7 @@ close_session :: (value: ?*Pty_Session) {
             session.exited = true;
         }
     }
-    session.input.free();
+    // Releases the queued input too.
     delete(value);
 }
 
@@ -256,6 +267,25 @@ get_environment_variable :: (name: str) -> ?str {
 }
 getenv :: (name: [*]const u8) -> [*]const u8 #foreign libc "getenv";
 
+pixels :: (cells: s32, size: s32) -> u16 {
+    total := cells * size;
+    if total > 65535 return 65535;
+    return cast(u16) total;
+}
+// The kernel tells the programs of the terminal if this changes the size.
+set_size :: (session: *Pty_Session, cols: s32, rows: s32) -> bool {
+    size: Window_Size = .{
+        cast(u16) rows,
+        cast(u16) cols,
+        pixels(cols, session.cell_width),
+        pixels(rows, session.cell_height)
+    };
+    if ioctl(session.master, TIOCSWINSZ, cast(usize) &size) != 0 return false;
+    session.cols = cols;
+    session.rows = rows;
+    return true;
+}
+
 spawn :: (session: *Pty_Session, command: str, directory: str, cols: s32, rows: s32) -> bool {
     prepare_environment();
     session.master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -263,9 +293,10 @@ spawn :: (session: *Pty_Session, command: str, directory: str, cols: s32, rows: 
     if grantpt(session.master) != 0 || unlockpt(session.master) != 0 return false;
     name: [256]u8;
     if ptsname_r(session.master, cast([*]u8) &name, 256) != 0 return false;
-    size: Window_Size = .{ cast(u16) rows, cast(u16) cols, 0, 0 };
-    if ioctl(session.master, TIOCSWINSZ, cast(usize) &size) != 0 return false;
-    if !set_nonblocking(session.master)                          return false;
+    session.cell_width = new_cell_width;
+    session.cell_height = new_cell_height;
+    if !set_size(session, cols, rows)   return false;
+    if !set_nonblocking(session.master) return false;
     gate: [2]s32;
     if pipe2(&gate, O_CLOEXEC) != 0 return false;
     // Everything the child touches is prepared before fork: it must not allocate.
@@ -344,8 +375,8 @@ start_waker :: () -> bool {
     return true;
 }
 
-// Runs on its own thread; touches only file descriptors and GLFW's thread-safe
-// empty event. Slot 0 of waker_fds is the cancel pipe.
+// Runs on its own thread; touches only file descriptors and Gui's thread-safe
+// wake. Slot 0 of waker_fds is the cancel pipe.
 waker_main :: (argument: usize) -> usize #c_call {
     byte: u8;
     while true {
@@ -359,7 +390,7 @@ waker_main :: (argument: usize) -> usize #c_call {
         }
         output := false;
         for i: 1..waker_fds.count if waker_fds[i].revents != 0 output = true;
-        if output glfwPostEmptyEvent();
+        if output platform_wake();
         while write(waker_done[1], cast(usize) &byte, 1) < 0 && errno() == EINTR {}
     }
     return 0;
@@ -432,7 +463,7 @@ wait :: (milliseconds: s32) {
     waker_fds[0].fd = waker_cancel[0];
     byte: u8 = 1;
     while write(waker_request[1], cast(usize) &byte, 1) < 0 && errno() == EINTR {}
-    glfwWaitEventsTimeout(cast(f64) duration / 1000.0);
+    _ := platform_wait(cast(u32) duration);
     while write(waker_cancel[1], cast(usize) &byte, 1) < 0 && errno() == EINTR {}
     while true {
         count := read(waker_done[0], cast(usize) &byte, 1);
@@ -517,9 +548,7 @@ pty_resize_prepared :: (cols: s32, rows: s32) -> s32 {
         set_errno(EINVAL);
         return system_error("Resizing prepared terminal shell");
     }
-    size: Window_Size = .{ cast(u16) rows, cast(u16) cols, 0, 0 };
-    if ioctl(session.master, TIOCSWINSZ, cast(usize) &size) != 0
-        return system_error("Resizing prepared terminal shell");
+    if !set_size(session, cols, rows) return system_error("Resizing prepared terminal shell");
     return 1;
 }
 pty_commit :: () -> s32 {
@@ -616,11 +645,29 @@ pty_resize :: (cols: s32, rows: s32) -> s32 {
         set_errno(EINVAL);
         return system_error("Resizing terminal shell");
     }
-    // The kernel signals SIGWINCH to the terminal's foreground process group.
-    size: Window_Size = .{ cast(u16) rows, cast(u16) cols, 0, 0 };
-    if ioctl(session.master, TIOCSWINSZ, cast(usize) &size) != 0
-        return system_error("Resizing terminal shell");
+    if !set_size(session, cols, rows) return system_error("Resizing terminal shell");
     return 1;
+}
+/// Sets the cell size in pixels that session `id` reports to its programs with
+/// the size of the terminal, or with zero that of sessions started from now on.
+/// Programs that show images ask for it.
+pty_cell_size :: (id: s32, width: s32, height: s32) {
+    runtime_only();
+    ensure_slots();
+    if width < 1 || height < 1 return;
+    if id == 0 {
+        new_cell_width = width;
+        new_cell_height = height;
+        return;
+    }
+    if id < 0 || cast(ssize) id >= slots.count return;
+    #pattern ?session := slots[id].active else {
+        return;
+    }
+    if session.cell_width == width && session.cell_height == height return;
+    session.cell_width = width;
+    session.cell_height = height;
+    _ := set_size(session, session.cols, session.rows);
 }
 pty_status :: (code: *s32) -> s32 {
     runtime_only();
