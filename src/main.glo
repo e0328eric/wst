@@ -86,7 +86,7 @@ App_Window :: struct {
     notice_click: bool;
     dirty: bool = true;
     failed: bool;
-    previous_title: str;
+    previous_title: String;
     last_blink: u64;
     output_cursor: s32;
     next_graphics_retry: u64;
@@ -935,7 +935,7 @@ main :: () -> s32 {
     defer C.release(&cfg);
     args := get_cmdline_args();
     explicit_config := false;
-    config_path: str = "";
+    config_argument: str = "";
     capture_path: str = "";
     smoke := false;
     discrete_gpu := false;
@@ -952,7 +952,7 @@ main :: () -> s32 {
                 help();
                 exit(2);
             }
-            config_path = args[i];
+            config_argument = args[i];
             explicit_config = true;
         } else if a == "--capture" {
             i += 1;
@@ -978,7 +978,8 @@ main :: () -> s32 {
         help();
         return 0;
     }
-    if explicit_config config_path = config_path.clone();
+    config_path: String;
+    if explicit_config config_path = config_argument.clone();
     else               config_path = Config_Paths.select_path();
     defer config_path.free();
     config_watch: W.Watch;
@@ -1137,7 +1138,7 @@ release_window :: (app: *App_Window) {
     W.close(&app.config_watch);
     R.close(&app.reload_state);
     C.release(&app.cfg);
-    app.previous_title.free();
+    app.previous_title.reset();
     if selected P.close_surface();
     _ := P.select_window(null);
     active_window = &initial_window;
@@ -2020,8 +2021,7 @@ step_window :: (app: *App_Window) -> bool {
             app.layout = L.compute(app.width, app.height, cfg.padding, cast(f32) app.dpi / 96.0);
             publish_dividers(workspace, app.layout);
             if reload_state.session_replaced {
-                app.previous_title.free();
-                app.previous_title = "".clone();
+                app.previous_title.reset();
             }
             set_reload_notice("Config reloaded", false);
         } else set_reload_notice(tprint("Config reload failed: {}", R.error_message()), true);

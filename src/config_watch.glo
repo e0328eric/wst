@@ -5,7 +5,7 @@ P :: #import "platform.glo";
 #enable(public);
 
 Watch :: struct {
-    path: str;
+    path: String;
     active: bool;
     last_poll: u64;
     status: s32;

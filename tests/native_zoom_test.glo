@@ -16,7 +16,7 @@ contains :: (text: str, needle: str) -> bool {
     if text[i..i + needle.count] == needle return true;
     return false;
 }
-pixels :: (path: str) -> str {
+pixels :: (path: str) -> String {
     if read_file(path, 64 * 1024 * 1024) == {
     case .Ok(data);
         return data;

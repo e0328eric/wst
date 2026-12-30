@@ -28,12 +28,12 @@ main :: () {
     defer actual.free();
     check(actual == expected, "user path uses std roaming config directory and wst/config.lua");
 
-    original := System.current_path().unwrap_or("");
+    original := System.current_path().unwrap_or(.{});
     check(original.count != 0, "read original working directory");
     defer original.free();
     // A fresh directory below build isolates local-config precedence from the
     // repository and never writes to the real roaming configuration directory.
-    workspace: str = "";
+    workspace: String;
     for i: 0..100 {
         candidate := Paths.path_join(original, tprint("build/config_paths_test_{}", i));
         if FS.create_directory(candidate).is_ok() {

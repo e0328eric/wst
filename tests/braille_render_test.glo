@@ -61,7 +61,7 @@ main :: () {
     path := "build/braille_render.bmp";
     check(R.snapshot(path) != 0, R.error_message());
     R.frame_end();
-    bitmap: str;
+    bitmap: String;
     if read_file(path, 32 * 1024 * 1024) == {
     case .Ok(data);
         bitmap = data;

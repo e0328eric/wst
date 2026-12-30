@@ -86,9 +86,9 @@ error_message :: () -> str {
 }
 
 Config :: struct {
-    shell: str;
-    command: str;
-    font_family: str;
+    shell: String;
+    command: String;
+    font_family: String;
     font_size: s32;
     font_ligatures: bool;
     window_opacity: f32;
@@ -106,17 +106,17 @@ Config :: struct {
     palette: [16]u32;
     close_on_exit: bool;
     keybindings: Keymap.Bindings;
-    default_profile: str;
+    default_profile: String;
     profiles: [32]Profile;
     profile_count: s32;
 }
 
 Profile :: struct {
-    id: str;
-    name: str;
-    shell: str;
-    command: str;
-    starting_directory: str;
+    id: String;
+    name: String;
+    shell: String;
+    command: String;
+    starting_directory: String;
 }
 
 defaults :: () -> Config {
@@ -152,7 +152,7 @@ release :: (cfg: *Config) {
     cfg.default_profile.free();
     for i: 0..cfg.profile_count release_profile(&cfg.profiles[i]);
     cfg.profile_count = 0;
-    empty: str;
+    empty: String;
     cfg.shell = empty;
     cfg.command = empty;
     cfg.font_family = empty;
@@ -193,7 +193,7 @@ profile_index :: (cfg: *const Config, id: str) -> s32 {
 /// Missing files are reported as errors; the caller decides whether a path is optional.
 load :: (path: str, cfg: *Config) -> bool {
     config_error_count = 0;
-    source: str;
+    source: String;
     if read_file(path, 1024 * 1024 + 1) == {
     case .Ok(contents);
         source = contents;
@@ -267,7 +267,7 @@ has_zero :: (text: str) -> bool {
     return false;
 }
 
-read_text :: (state: *void, key: str, destination: *str, allow_empty: bool) -> bool {
+read_text :: (state: *void, key: str, destination: *String, allow_empty: bool) -> bool {
     if value_type(state, -1) != LUA_STRING return bad_field(key, "a string");
     text := lua_text(state, -1);
     if (!allow_empty && text.count == 0) || text.count > 32767 || has_zero(text) || !text.string_is_valid() {
@@ -282,7 +282,7 @@ read_text :: (state: *void, key: str, destination: *str, allow_empty: bool) -> b
 
 /// A family name, or a dense array of them that becomes one comma-separated
 /// list. The first family sets the cell size; later ones supply missing glyphs.
-read_font_family :: (state: *void, key: str, destination: *str) -> bool {
+read_font_family :: (state: *void, key: str, destination: *String) -> bool {
     expected := "a family name or a non-empty array of family names without commas";
     if value_type(state, -1) == LUA_STRING return read_text(state, key, destination, false);
     if value_type(state, -1) != LUA_TABLE  return bad_field(key, expected);
@@ -324,7 +324,7 @@ read_font_family :: (state: *void, key: str, destination: *str) -> bool {
         i += 1;
     }
     destination.free();
-    destination.* = cast(str) joined.view();
+    destination.* = String.adopt(cast(str) joined.view());
     return true;
 }
 

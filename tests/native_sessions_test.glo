@@ -57,7 +57,7 @@ marker :: (id: s32, command: str, expected: str, rejected: str = "") {
         print("Missing {} in session {} output:\n{}\n", expected, id, cast(str) output.view());
     #assert found, "session retains its own shell environment";
 }
-pixels :: (path: str) -> str {
+pixels :: (path: str) -> String {
     if read_file(path, 64 * 1024 * 1024) == {
     case .Ok(data);
         return data;

@@ -47,7 +47,7 @@ link_icon :: () -> str {
     location := #source_location;
     directory := path_dirname(location.filename);
     source := tprint("{}/../assets/wst.ico", directory);
-    icon: str;
+    icon: String;
     if read_file(source, 4 * 1024 * 1024) == {
     case .Ok(bytes);
         icon = bytes;

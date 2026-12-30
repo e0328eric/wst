@@ -23,7 +23,7 @@ draw :: (cols: s32, rows: s32, cursor_x: s32, cursor_y: s32, visible: s32) {
         16#e5c07b
     );
 }
-pixels :: (path: str) -> str {
+pixels :: (path: str) -> String {
     if read_file(path, 64 * 1024 * 1024) == {
     case .Ok(data);
         return data;

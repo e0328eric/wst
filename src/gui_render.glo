@@ -81,7 +81,7 @@ Command :: struct {
     color: u32;
     cp: u32;
     font: G.Font;
-    text: str;
+    text: String;
     clipped: bool;
     clip: GN.Native_Rect;
     double_ink: bool;
@@ -113,7 +113,7 @@ Image_Texture :: struct {
 // Bounded, direct-mapped cache. Entries own their source and shaping buffers;
 // replay commands contain only glyph IDs and positions, never borrowed runs.
 Shape_Cache :: struct {
-    text: str;
+    text: String;
     bold: bool;
     valid: bool;
     run: S.Run;
@@ -207,7 +207,7 @@ ICON_STEPS :: 16;
 
 Prepared :: struct {
     changed: bool;
-    family: str;
+    family: String;
     size: s32;
     scale: f32;
     cw: s32;
@@ -228,7 +228,7 @@ Prepared :: struct {
     ui_face: Font_Face;
     small_face: Font_Face;
     // The configured families after the first, then the built-in ones.
-    fallback_families: [..]str;
+    fallback_families: [..]String;
     // Terminal, 16-DIP label, and 13-DIP chrome fallbacks are loaded on demand.
     fallback: [3]Fallback_Chain;
     icon_faces: [..]Icon_Face;
@@ -253,7 +253,7 @@ primary_family :: (family: str) -> str {
     for i: 0..family.count if family[i] == #char "," return trim_family(family[0..i]);
     return trim_family(family);
 }
-split_fallbacks :: (family: str, result: *[..]str) {
+split_fallbacks :: (family: str, result: *[..]String) {
     start := -1;
     for i: 0..family.count + 1 {
         if i < family.count && family[i] != #char "," continue;
@@ -401,7 +401,6 @@ discard :: (prepared: *Prepared) {
         native_free(&source.data);
     }
     prepared.icon_faces.free();
-    for i: 0..prepared.fallback_families.count prepared.fallback_families[i].free();
     prepared.fallback_families.free();
     prepared.family.free();
     empty: Prepared;
@@ -838,7 +837,7 @@ ensure_glyph_font :: (font: G.Font, cp: u32) {
     chain.missing.push(cp);
 }
 
-charset_pattern :: (cp: u32) -> str {
+charset_pattern :: (cp: u32) -> String {
     digits := "0123456789abcdef";
     pattern: [..]u8;
     prefix := ":charset=";
@@ -859,7 +858,7 @@ charset_pattern :: (cp: u32) -> str {
         families := ":family=Symbols Nerd Font:family=Symbols Nerd Font Mono";
         for i: 0..families.count pattern.push(families[i]);
     }
-    return cast(str) pattern.view();
+    return String.adopt(cast(str) pattern.view());
 }
 
 /// Loads `name` at the end of a fallback chain. Returns false when no font
@@ -900,7 +899,6 @@ ensure_text_fonts :: (font: G.Font, text: str) {
 }
 clear_commands :: () {
     live := state();
-    for i: 0..live.commands.count live.commands[i].text.free();
     live.commands.clear();
     live.image_commands.clear();
 }

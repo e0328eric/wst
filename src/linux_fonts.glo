@@ -33,15 +33,15 @@ Face :: struct {
 
 // fc-match runs once per pattern; later zooms and windows reuse the result.
 Match :: struct {
-    pattern: str;
-    path: str;
+    pattern: String;
+    path: String;
     index: u32;
-    family: str;
+    family: String;
     matched_family: bool;
 }
 matches: [..]Match;
 // Font files that cannot be rendered, so a later fallback scan skips them quickly.
-rejected: [..]str;
+rejected: [..]String;
 
 failed :: (operation: str) -> s32 {
     message := operation;
@@ -258,14 +258,14 @@ required_codepoint :: (pattern: str) -> u32 {
     return 0;
 }
 
-lower :: (text: str) -> str {
+lower :: (text: str) -> String {
     result: [..]u8;
     for i: 0..text.count {
         c := text[i];
         if c >= #char "A" && c <= #char "Z" c += 32;
         result.push(c);
     }
-    return cast(str) result.view();
+    return String.adopt(cast(str) result.view());
 }
 
 /// True when the comma-separated fontconfig family list names `family`.
@@ -285,7 +285,7 @@ family_listed :: (families: str, family: str) -> bool {
 }
 
 /// A fontconfig pattern for a family; a leading ':' passes a pattern through.
-font_pattern :: (family: str, bold: bool) -> str {
+font_pattern :: (family: str, bold: bool) -> String {
     pattern: [..]u8;
     if family.count > 0 && family[0] == #char ":" {
         for i: 0..family.count pattern.push(family[i]);
@@ -299,7 +299,7 @@ font_pattern :: (family: str, bold: bool) -> str {
     }
     suffix := ":weight=bold";
     if bold for i: 0..suffix.count pattern.push(suffix[i]);
-    return cast(str) pattern.view();
+    return String.adopt(cast(str) pattern.view());
 }
 
 is_rejected :: (key: str) -> bool {
@@ -540,7 +540,7 @@ native_face_data :: (face: usize, result: *Font_Data) -> s32 {
 // std/Gui captures PNG. Existing --capture output also supports top-down BGRA BMP.
 native_bmp :: (source: str, destination: str) -> s32 {
     if source.count == 0 || destination.count == 0 return failed("Invalid screenshot path");
-    png: str;
+    png: String;
     if read_file(source, 512 * 1024 * 1024) == {
     case .Ok(bytes);
         png = bytes;
@@ -550,7 +550,7 @@ native_bmp :: (source: str, destination: str) -> s32 {
     defer png.free();
     _ := Directory.remove(source);
     limits: Image_Limits = .{ .max_pixels = 16384 * 16384, .max_bytes = 16384 * 16384 * 8 };
-    if Image.image_decode_png(cast([]const u8) png, limits) == {
+    if Image.image_decode_png(png.bytes(), limits) == {
     case .Ok(image);
         defer image.pixels.free();
         width := cast(u32) image.width;

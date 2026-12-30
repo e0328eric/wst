@@ -131,7 +131,6 @@ compile :: (root: str, source: str, name: str, gui: bool) {
     if compile_file(path_join(root, source), profile) == {
     case .Ok(log);
         print("{}", log);
-        log.free();
     case .Err(error);
         print("wst build: {}\n{}\n", source, error.message);
         exit(error.status);
@@ -193,7 +192,7 @@ text_before :: (a: str, b: str) -> bool {
 
 tests :: (root: str) {
     build(root);
-    names: [..]str;
+    names: [..]String;
     defer names.free();
     if read_directory(path_join(root, "tests")) == {
     case .Ok(list);
@@ -207,9 +206,6 @@ tests :: (root: str) {
     case .Err(error);
         print("wst test: could not read tests/: {}\n", error.kind);
         exit(1);
-    }
-    defer {
-        for name: names name.free();
     }
     if names.count == 0 {
         print("wst test: no tests/*_test.glo sources found\n");
@@ -319,8 +315,8 @@ task :: () {
             exit(1);
         }
     }
-    root: str;
-    previous: str;
+    root: String;
+    previous: String;
     if System.absolute(path_dirname(#source_location.filename)) == {
     case .Ok(path);
         root = path;

@@ -143,7 +143,7 @@ read_path :: (
     out: *[..]u8
 ) -> bool {
     if !path_is_absolute(path) || forbidden(path) return false;
-    resolved: str;
+    resolved: String;
     if System.canonical(path) == {
     case .Ok(value);
         resolved = value;

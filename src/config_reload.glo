@@ -49,7 +49,7 @@ close :: (state: *State) {
 }
 
 /// Owned result; release it after passing it to the native layer.
-launch_command :: (cfg: *const C.Config) -> str {
+launch_command :: (cfg: *const C.Config) -> String {
     if cfg.command.count > 0 return cfg.command.clone();
     return H.shell_command(cfg.shell);
 }

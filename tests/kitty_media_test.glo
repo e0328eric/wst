@@ -86,7 +86,7 @@ main :: () {
     t: T.Terminal;
     T.init(&t, 20, 5, 5, 16#ffffff, 0);
     defer T.release(&t);
-    temporary := System.temp_directory_path().unwrap_or("");
+    temporary := System.temp_directory_path().unwrap_or(.{});
     check(temporary.count > 0, "temporary directory");
     process: s32;
     #if OUT.os != .Windows {
@@ -162,7 +162,7 @@ main :: () {
     expect(&t, "\x1b_Gi=1;EINVAL:missing image dimensions\x1b\\", "missing dimensions");
 
     // Paths that climb out of the temporary directory delete nothing there.
-    outside := System.absolute("build/kitty_media_test.rgb").unwrap_or("");
+    outside := System.absolute("build/kitty_media_test.rgb").unwrap_or(.{});
     save(outside, RGB);
     #if OUT.os == .Windows {
         for path: .["\\\\server\\share\\x.png", "//server/share/x.png", "\\\\.\\C:\\x", "NUL"]

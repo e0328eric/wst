@@ -32,7 +32,7 @@ pump :: () {
     event: P.Event;
     while P.next_event(&event) != 0 {}
 }
-replace_string :: (target: *str, value: str) {
+replace_string :: (target: *String, value: str) {
     target.free();
     target.* = value.clone();
 }

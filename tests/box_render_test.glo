@@ -39,7 +39,7 @@ PICTURE: [ROWS]str: .[
     "╌╍┄┅┈┉╎╏┆┇┊┋╱╲╳█"
 ];
 
-bitmap: str;
+bitmap: String;
 cw: s32;
 ch: s32;
 

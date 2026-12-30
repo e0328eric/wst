@@ -9,10 +9,10 @@ C :: #import "config.glo";
 };
 
 Launch :: struct {
-    profile_id: str;
-    name: str;
-    command: str;
-    directory: str;
+    profile_id: String;
+    name: String;
+    command: String;
+    directory: String;
 }
 
 resolve :: (cfg: *const C.Config, profile_id: str, result: *Launch) -> bool {
@@ -63,7 +63,7 @@ release :: (launch: *Launch) {
 
 #disable(public);
 
-command :: (shell: str, override: str) -> str {
+command :: (shell: str, override: str) -> String {
     if override.count > 0 return override.clone();
     return shell_command(shell);
 }
@@ -71,7 +71,7 @@ command :: (shell: str, override: str) -> str {
 #enable(public);
 
 /// Owned command line that starts a configured shell name.
-shell_command :: (shell: str) -> str {
+shell_command :: (shell: str) -> String {
     #if OUT.os == .Windows {
         if shell == "cmd"     return "cmd.exe /d".clone();
         if shell == "nushell" return "nu.exe".clone();

@@ -28,7 +28,7 @@ paint :: (color: u32) {
     P.frame_end();
 }
 
-pixels :: (path: str) -> str {
+pixels :: (path: str) -> String {
     if read_file(path, 64 * 1024 * 1024) == {
     case .Ok(data);
         return data;

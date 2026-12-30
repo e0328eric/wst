@@ -24,25 +24,25 @@ materialize :: (path: str, payload: str) -> bool {
     return matches(path, payload);
 }
 
-prepare_at :: (root: str) -> str {
+prepare_at :: (root: str) -> String {
     directory := path_join(root, "wst/conpty/1.25.260710002-preview-x64");
     defer directory.free();
-    if create_directory(directory, .make_parent = true).is_err() return "";
+    if create_directory(directory, .make_parent = true).is_err() return .{};
     host := path_join(directory, "OpenConsole.exe");
     defer host.free();
-    if !materialize(host, Resources.HOST_BYTES) return "";
+    if !materialize(host, Resources.HOST_BYTES) return .{};
     dll := path_join(directory, "conpty.dll");
     if materialize(dll, Resources.DLL_BYTES) return dll;
     dll.free();
-    return "";
+    return .{};
 }
 
 #enable(public);
 
 /// The caller owns the DLL path. An empty path selects the system ConPTY.
-dll_path :: () -> str {
+dll_path :: () -> String {
     #pattern ?cache := get_cache_dir() else {
-        return "";
+        return .{};
     }
     defer cache.free();
     root := cache.to_string();

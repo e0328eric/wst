@@ -88,7 +88,7 @@ write_config :: (path: str, cfg: *const C.Config, key: str = "B") {
         )
     );
 }
-replace_string :: (destination: *str, value: str) {
+replace_string :: (destination: *String, value: str) {
     destination.free();
     destination.* = value.clone();
 }

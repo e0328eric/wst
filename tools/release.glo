@@ -49,7 +49,7 @@ package :: (root: str, version: str) -> bool {
         defer path.free();
         if !is_regular_file(path).unwrap_or(false)
             return fail(tprint("required release file is missing: {}", path));
-        contents: str;
+        contents: String;
         if read_file(path, MAX_FILE_BYTES + 1) == {
         case .Ok(data);
             contents = data;

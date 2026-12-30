@@ -33,7 +33,7 @@ Metrics :: struct #c_call {
 Release :: #fn_ptr(object: usize) -> u32 #c_call;
 Add_Ref :: #fn_ptr(object: usize) -> u32 #c_call;
 Collection :: #fn_ptr(object: usize, result: *usize, check: s32) -> s32 #c_call;
-Find_Family :: #fn_ptr(object: usize, name: cstring16, index: *u32, exists: *s32) -> s32 #c_call;
+Find_Family :: #fn_ptr(object: usize, name: cstr16, index: *u32, exists: *s32) -> s32 #c_call;
 Get_Object :: #fn_ptr(object: usize, index: u32, result: *usize) -> s32 #c_call;
 Match_Font :: #fn_ptr(object: usize, weight: s32, stretch: s32, style: s32, result: *usize) -> s32 #c_call;
 Create_Object :: #fn_ptr(object: usize, result: *usize) -> s32 #c_call;
@@ -54,7 +54,7 @@ Get_Metrics :: #fn_ptr(object: usize, result: *Metrics) #c_call;
 Get_Glyphs :: #fn_ptr(object: usize, codepoints: *const u32, count: u32, indices: *u16) -> s32 #c_call;
 Decode_File :: #fn_ptr(
     object: usize,
-    name: cstring16,
+    name: cstr16,
     vendor: usize,
     access: u32,
     options: s32,
@@ -83,7 +83,7 @@ co_create :: (
     result: *usize
 ) -> s32 #foreign ole "CoCreateInstance";
 create_file :: (
-    name: cstring16,
+    name: cstr16,
     access: u32,
     sharing: u32,
     security: usize,
@@ -93,7 +93,7 @@ create_file :: (
 ) -> usize #foreign kernel "CreateFileW";
 write_file :: (file: usize, data: *const void, bytes: u32, written: *u32, overlapped: usize) -> s32 #foreign kernel "WriteFile";
 close_handle :: (file: usize) -> s32 #foreign kernel "CloseHandle";
-delete_file :: (name: cstring16) -> s32 #foreign kernel "DeleteFileW";
+delete_file :: (name: cstr16) -> s32 #foreign kernel "DeleteFileW";
 last_error :: () -> u32 #foreign kernel "GetLastError";
 
 error_storage: [1024]u8;

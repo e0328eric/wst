@@ -37,7 +37,7 @@ Window_Context :: struct {
 
 default_window: Window_Context;
 selected_window: ?*Window_Context;
-config_path_storage: str;
+config_path_storage: String;
 
 state :: () -> *Window_Context #inline,always {
     if #pattern ?selected = selected_window return selected;

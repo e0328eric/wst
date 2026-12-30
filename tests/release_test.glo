@@ -13,7 +13,7 @@ check :: (ok: bool, message: str) {
         exit(1);
     }
 }
-snapshot_file :: (path: str) -> str {
+snapshot_file :: (path: str) -> String {
     if read_file(path) == {
     case .Ok(data);
         return data;
@@ -34,7 +34,7 @@ main :: () {
     check(!R.valid_version(cast(str) long[..]), "version length is bounded");
 
     root := Paths.path_dirname(Paths.path_dirname(#source_location.filename));
-    workspace: str;
+    workspace: String;
     for i: 0..100 {
         candidate := Paths.path_join(root, tprint("build/release-test-{}", i));
         if FS.create_directory(candidate).is_ok() {

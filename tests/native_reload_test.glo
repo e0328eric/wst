@@ -78,7 +78,7 @@ native_key :: (window: usize, key: s32, bound: bool) {
     if bound #assert keys == 1 && text == 0, "combined update installs the expected key binding";
     else     #assert keys == 0 && text > 0, "unbound native key produces text";
 }
-pixels :: (path: str) -> str {
+pixels :: (path: str) -> String {
     if read_file(path, 64 * 1024 * 1024) == {
     case .Ok(data);
         return data;

@@ -143,7 +143,7 @@ chains :: () {
     start(&t);
     defer T.release(&t);
     colors := .[GREEN, BLUE, RED];
-    letters := "RRRR".clone();
+    letters: str = "RRRR";
     for i: 0..40 {
         color := i % 3;
         expect(

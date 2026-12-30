@@ -363,7 +363,7 @@ render :: (scene: *const Scene, size: ssize) -> Image {
 #enable(public);
 
 generate :: (source: str, output_directory: str) -> bool {
-    text: str;
+    text: String;
     if read_file(source, 1048577) == {
     case .Ok(bytes);
         text = bytes;

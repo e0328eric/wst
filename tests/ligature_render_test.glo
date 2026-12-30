@@ -32,7 +32,7 @@ pixel :: (bitmap: str, x: s32, y: s32) -> u32 {
     offset := cast(ssize) little32(bitmap, 10);
     return little32(bitmap, offset + cast(ssize) y * stride + cast(ssize) x * 4) & 16#ffffff;
 }
-snapshot :: (path: str) -> str {
+snapshot :: (path: str) -> String {
     check(R.snapshot(path) != 0, R.error_message());
     if read_file(path, 32 * 1024 * 1024) == {
     case .Ok(data);
@@ -40,7 +40,7 @@ snapshot :: (path: str) -> str {
     case .Err;
         check(false, "read rendered bitmap");
     }
-    return "";
+    return .{};
 }
 
 // Only require a font's programming substitutions when that exact family is

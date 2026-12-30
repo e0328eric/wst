@@ -177,7 +177,7 @@ main :: () {
     R.frame_end();
     check(G.update_window_events(window), "pump snapshot replay input");
     check(R.snapshot("build/gui_renderer_replayed.bmp") != 0, R.error_message());
-    first, second: str;
+    first, second: String;
     if read_file("build/gui_renderer_active.bmp", 32 * 1024 * 1024) == {
     case .Ok(data);
         first = data;

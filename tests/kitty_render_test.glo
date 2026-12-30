@@ -13,7 +13,7 @@ check :: (ok: bool, message: str) {
     }
 }
 
-read_bitmap :: (path: str) -> str {
+read_bitmap :: (path: str) -> String {
     if read_file(path, 16 * 1024 * 1024) == {
     case .Ok(data);
         return data;
@@ -21,7 +21,7 @@ read_bitmap :: (path: str) -> str {
         print("Could not open {}\n", path);
         exit(1);
     }
-    return "";
+    return .{};
 }
 
 little32 :: (data: str, at: ssize) -> u32 {
