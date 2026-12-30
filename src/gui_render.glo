@@ -12,11 +12,12 @@ Colors :: #import "colors.glo";
     #import "linux_fonts.glo";
 }
 Glyph_Font :: #import "glyph_font.glo";
-#import "Unicode";
 Emoji_Render :: #import "emoji_render.glo";
 Kitty :: #import "kitty_store.glo";
 Placeholder :: #import "kitty_placeholder.glo";
 Terminal :: #import "terminal.glo";
+
+#import "Unicode";
 #import "Format";
 #import "Io";
 #import "Math/Core";
@@ -67,6 +68,8 @@ Command_Kind :: enum {
     Image;
     Powerline;
     Braille;
+    Block;
+    Box;
     Color_Emoji;
 }
 Command :: struct {
@@ -932,7 +935,8 @@ draw :: (command: Command) {
     if scale <= 0 scale = 1;
     if command.clipped G.set_clip(logical_rect(command.clip));
     else               G.reset_clip();
-    if command.kind == .Rectangle {
+    if command.kind == {
+    case .Rectangle;
         G.rectangle(
             .{
                 cast(f32) command.x / scale,
@@ -942,7 +946,7 @@ draw :: (command: Command) {
             },
             color(command.color, command.alpha)
         );
-    } else if command.kind == .Glyph || command.kind == .Color_Emoji {
+    case .Glyph, .Color_Emoji;
         top := command.y;
         if command.kind == .Color_Emoji {
             if Emoji_Render.draw(
@@ -984,22 +988,26 @@ draw :: (command: Command) {
                 },
                 color(command.color)
             );
-    } else if command.kind == .Label {
+    case .Label;
         G.text(
             command.font,
             command.text,
             .{ cast(f32) command.x / scale, cast(f32) command.y / scale },
             color(command.color)
         );
-    } else if command.kind == .Rounded_Rect {
+    case .Rounded_Rect;
         draw_rounded(command);
-    } else if command.kind == .Stroke {
+    case .Stroke;
         draw_stroke(command);
-    } else if command.kind == .Powerline {
+    case .Powerline;
         draw_powerline(command);
-    } else if command.kind == .Braille {
+    case .Braille;
         draw_braille(command);
-    } else if command.kind == .Image {
+    case .Block;
+        draw_block(command);
+    case .Box;
+        draw_box(command);
+    case .Image;
         placement := live.image_commands[command.image_index];
         G.set_clip(logical_rect(placement.clip));
         if !G.draw_texture(placement.texture, logical_rect(placement.destination), placement.source)
@@ -1074,6 +1082,229 @@ draw_braille :: (command: Command) {
             cast(f32) dot,
             ink
         );
+    }
+}
+// Block elements and box-drawing lines have to meet those in the neighboring
+// cells. Glyphs do so only in a font whose blocks fill its line box exactly,
+// and even there rounding the cell to whole pixels opens seams.
+paint_cells :: (command: Command, left: s32, top: s32, right: s32, bottom: s32) {
+    paint_rect(
+        cast(f32)(command.x + left),
+        cast(f32)(command.y + top),
+        cast(f32)(right - left),
+        cast(f32)(bottom - top),
+        color(command.color, command.alpha)
+    );
+}
+eighths :: (count: s32, size: s32) -> s32 {
+    length := (count * size + 4) / 8;
+    if length < 1 length = 1;
+    return length;
+}
+draw_block :: (command: Command) {
+    cp := cast(s32) command.cp;
+    width := command.width;
+    height := command.height;
+    // Halves and quadrants share these edges, so that they fit together.
+    middle_x := eighths(4, width);
+    middle_y := height - eighths(4, height);
+    if cp >= 16#2596 {
+        // Upper left is 1, upper right 2, lower left 4 and lower right 8.
+        quadrants: [10]s32 = .[4, 8, 1, 13, 9, 7, 11, 2, 6, 14];
+        parts := quadrants[cp - 16#2596];
+        if (parts & 1) != 0 paint_cells(command, 0, 0, middle_x, middle_y);
+        if (parts & 2) != 0 paint_cells(command, middle_x, 0, width, middle_y);
+        if (parts & 4) != 0 paint_cells(command, 0, middle_y, middle_x, height);
+        if (parts & 8) != 0 paint_cells(command, middle_x, middle_y, width, height);
+        return;
+    }
+    left, top: s32;
+    right := width;
+    bottom := height;
+    part := command;
+    if      cp == 16#2580 bottom = middle_y;
+    else if cp <= 16#2588 top = height - eighths(cp - 16#2580, height);
+    else if cp <= 16#258f right = eighths(16#2590 - cp, width);
+    else if cp == 16#2590 left = middle_x;
+    else if cp <= 16#2593 part.alpha *= 0.25 * cast(f32)(cp - 16#2590);
+    else if cp == 16#2594 bottom = eighths(1, height);
+    else                  left = width - eighths(1, width);
+    paint_cells(part, left, top, right, bottom);
+}
+// The arms of U+2500 to U+257F, one digit each for left, up, right and down:
+// 1 is light, 2 heavy and 3 double, which is also the number of light lines
+// their widths equal. Dashes, arcs and diagonals are 0 and drawn separately.
+BOX_ARMS: [128]u16: .[
+    16#1010, 16#2020, 16#0101, 16#0202, 0,       0,       0,       0,
+    0,       0,       0,       0,       16#0011, 16#0021, 16#0012, 16#0022,
+    16#1001, 16#2001, 16#1002, 16#2002, 16#0110, 16#0120, 16#0210, 16#0220,
+    16#1100, 16#2100, 16#1200, 16#2200, 16#0111, 16#0121, 16#0211, 16#0112,
+    16#0212, 16#0221, 16#0122, 16#0222, 16#1101, 16#2101, 16#1201, 16#1102,
+    16#1202, 16#2201, 16#2102, 16#2202, 16#1011, 16#2011, 16#1021, 16#2021,
+    16#1012, 16#2012, 16#1022, 16#2022, 16#1110, 16#2110, 16#1120, 16#2120,
+    16#1210, 16#2210, 16#1220, 16#2220, 16#1111, 16#2111, 16#1121, 16#2121,
+    16#1211, 16#1112, 16#1212, 16#2211, 16#1221, 16#2112, 16#1122, 16#2221,
+    16#2122, 16#2212, 16#1222, 16#2222, 0,       0,       0,       0,
+    16#3030, 16#0303, 16#0031, 16#0013, 16#0033, 16#3001, 16#1003, 16#3003,
+    16#0130, 16#0310, 16#0330, 16#3100, 16#1300, 16#3300, 16#0131, 16#0313,
+    16#0333, 16#3101, 16#1303, 16#3303, 16#3031, 16#1013, 16#3033, 16#3130,
+    16#1310, 16#3330, 16#3131, 16#1313, 16#3333, 0,       0,       0,
+    0,       0,       0,       0,       16#1000, 16#0100, 16#0010, 16#0001,
+    16#2000, 16#0200, 16#0020, 16#0002, 16#1020, 16#0102, 16#2010, 16#0201
+];
+box_line :: (
+    command: Command,
+    horizontal: bool,
+    first: s32,
+    last: s32,
+    position: s32,
+    thickness: s32
+) {
+    if horizontal paint_cells(command, first, position, last, position + thickness);
+    else          paint_cells(command, position, first, position + thickness, last);
+}
+draw_box :: (command: Command) {
+    index := cast(s32) command.cp - 16#2500;
+    light := (command.height + 8) / 16;
+    if light < 1 light = 1;
+    if index >= 16#6d && index <= 16#70 {
+        draw_box_arc(command, light);
+        return;
+    }
+    if index >= 16#71 && index <= 16#73 {
+        // The ends lie on the corners, where the clip cuts them off.
+        stroke := command;
+        stroke.geometry = cast(f32) light;
+        stroke.width = command.x + command.width;
+        stroke.height = command.y + command.height;
+        if index != 16#71 draw_stroke(stroke);
+        stroke.y = command.y + command.height;
+        stroke.height = command.y;
+        if index != 16#72 draw_stroke(stroke);
+        return;
+    }
+    dashes: s32;
+    if      index >= 16#04 && index <= 16#07 dashes = 3;
+    else if index >= 16#08 && index <= 16#0b dashes = 4;
+    else if index >= 16#4c && index <= 16#4f dashes = 2;
+    if dashes > 0 {
+        horizontal := (index & 2) == 0;
+        thickness := (1 + (index & 1)) * light;
+        along := command.height;
+        across := command.width;
+        if horizontal {
+            along = command.width;
+            across = command.height;
+        }
+        // Small cells have no room for four dashes and the gaps between them.
+        while dashes > 1 && 2 * dashes > along dashes -= 1;
+        gap := along / (3 * dashes);
+        if gap < 1 gap = 1;
+        for i: cast(s32) 0..dashes
+            box_line(
+                command,
+                horizontal,
+                i * along / dashes + gap / 2,
+                (i + 1) * along / dashes - (gap - gap / 2),
+                (across - thickness) / 2,
+                thickness
+            );
+        return;
+    }
+    packed := cast(s32) BOX_ARMS[index];
+    arms: [4]s32 = .[packed >> 12, (packed >> 8) & 15, (packed >> 4) & 15, packed & 15];
+    for i: cast(s32) 0..4 {
+        weight := arms[i];
+        if weight == 0 continue;
+        horizontal := (i & 1) == 0;
+        along := command.height;
+        across := command.width;
+        if horizontal {
+            along = command.width;
+            across = command.height;
+        }
+        // The arms to either side, whose lines this one has to reach.
+        before := arms[1 - (i & 1)];
+        after := arms[3 - (i & 1)];
+        crossing := before;
+        if after > crossing crossing = after;
+        if crossing == 0    crossing = 1;
+        near := (along - crossing * light) / 2;
+        lines: s32 = 1;
+        thickness := weight * light;
+        if weight == 3 {
+            lines = 2;
+            thickness = light;
+        }
+        for line: cast(s32) 0..lines {
+            // Lines go through to the far side of a crossing one, except that
+            // the gap inside a double line stays open at its junctions.
+            depth := crossing * light;
+            if weight == 3 {
+                beside := before;
+                if line == 1   beside = after;
+                if beside == 3 depth = light;
+            } else if before == 3 && after == 3 && arms[(i + 2) & 3] == 0 depth = light;
+            first: s32;
+            last := near + depth;
+            if i >= 2 {
+                first = near + crossing * light - depth;
+                last = along;
+            }
+            box_line(
+                command,
+                horizontal,
+                first,
+                last,
+                (across - weight * light) / 2 + 2 * line * light,
+                thickness
+            );
+        }
+    }
+}
+// A quarter circle between the middles of two sides of the cell, lengthened by
+// a straight line along the longer axis.
+draw_box_arc :: (command: Command, light: s32) {
+    rightward := command.cp == 16#256d || command.cp == 16#2570;
+    downward := command.cp == 16#256d || command.cp == 16#256e;
+    line_x := (command.width - light) / 2;
+    line_y := (command.height - light) / 2;
+    half := cast(f32) light * 0.5;
+    middle_x := cast(f32) line_x + half;
+    middle_y := cast(f32) line_y + half;
+    radius := middle_x;
+    if rightward radius = cast(f32) command.width - middle_x;
+    room := middle_y;
+    if downward      room = cast(f32) command.height - middle_y;
+    if room < radius radius = room;
+    // The center falls on a pixel corner, so the arc ends flush with the lines.
+    center_x := cast(s32)(middle_x - radius);
+    center_y := cast(s32)(middle_y - radius);
+    left := center_x;
+    right := line_x + light;
+    if rightward {
+        center_x = cast(s32)(middle_x + radius);
+        left = line_x;
+        right = center_x;
+        box_line(command, true, center_x, command.width, line_y, light);
+    } else box_line(command, true, 0, center_x, line_y, light);
+    top := center_y;
+    bottom := line_y + light;
+    if downward {
+        center_y = cast(s32)(middle_y + radius);
+        top = line_y;
+        bottom = center_y;
+        box_line(command, false, center_y, command.height, line_x, light);
+    } else box_line(command, false, 0, center_y, line_x, light);
+    for y: top..bottom for x: left..right {
+        distance_x := cast(f32)(x - center_x) + 0.5;
+        distance_y := cast(f32)(y - center_y) + 0.5;
+        offset := sqrt(distance_x * distance_x + distance_y * distance_y) - radius;
+        if offset < 0 offset = -offset;
+        pixel := command;
+        pixel.alpha = half + 0.5 - offset;
+        if pixel.alpha > 1 pixel.alpha = 1;
+        if pixel.alpha > 0 paint_cells(pixel, x, y, x + 1, y + 1);
     }
 }
 draw_rounded :: (command: Command) {
@@ -1300,6 +1531,22 @@ draw_cell :: (
                     .clip = bounds
                 }
             );
+    } else if cp >= 16#2500 && cp <= 16#259f && (flags & 16) == 0 {
+        kind: Command_Kind = .Box;
+        if cp >= 16#2580 kind = .Block;
+        emit(
+            .{
+                .kind = kind,
+                .x = x,
+                .y = y,
+                .width = width,
+                .height = height,
+                .color = fg,
+                .cp = cp,
+                .clipped = true,
+                .clip = bounds
+            }
+        );
     } else if shows_icon(cp, flags) && draw_icon(
         x,
         y,

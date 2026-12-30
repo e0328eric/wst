@@ -1,0 +1,232 @@
+//! Block elements and box-drawing lines fill their cells to the edge, whatever
+//! the font's own glyphs for them look like, so that they join across cells.
+G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+R :: #import "../src/gui_render.glo";
+P :: #import "../src/platform_types.glo";
+#import "Io";
+#import "File_System/File";
+
+BACK: u32 :: 16#000000;
+INK: u32 :: 16#ffffff;
+CURSOR: u32 :: 16#ffcc66;
+CURSOR_INK: u32 :: 16#203040;
+X: s32 :: 16;
+Y: s32 :: 16;
+COLUMNS :: 48;
+ROWS :: 17;
+DRAWN_ROWS :: 13;
+BLOCK_ROW :: 14;
+DASH_ROW :: 16;
+
+// Every line here ends at another one, in the first DRAWN_ROWS rows.
+PICTURE: [ROWS]str: .[
+    "┌─┬─┐ ┏━┳━┓ ╔═╦═╗ ╒═╤═╕ ╓─╥─╖ ╭─┬─╮ ┍━┯━┑ ┎─┰─┒",
+    "│ │ │ ┃ ┃ ┃ ║ ║ ║ │ │ │ ║ ║ ║ │ │ │ │ │ │ ┃ ┃ ┃",
+    "├─┼─┤ ┣━╋━┫ ╠═╬═╣ ╞═╪═╡ ╟─╫─╢ ├─┼─┤ ┝━┿━┥ ┠─╂─┨",
+    "│ │ │ ┃ ┃ ┃ ║ ║ ║ │ │ │ ║ ║ ║ │ │ │ │ │ │ ┃ ┃ ┃",
+    "└─┴─┘ ┗━┻━┛ ╚═╩═╝ ╘═╧═╛ ╙─╨─╜ ╰─┴─╯ ┕━┷━┙ ┖─┸─┚",
+    "",
+    "┏━┱─┲━┓ ┌─┮━┭─┐ ┌─┬─┰─┐ ┌─┰─┬─┐ ╺╾╴ ╶╼╸ ╷ ╻",
+    "┃ ┃ ┃ ┃ │ │ │ │ │ │ ┃ │ │ ┃ │ │         ╽ ╿",
+    "┡━╃─╄━┩ ┟─┼─╁─┧ ├─╁─╀─┤ ┝━╇━╈━┥         ╹ ╵",
+    "│ │ │ │ ┃ │ ┃ ┃ │ ┃ │ │ │ │ ┃ │",
+    "┢━╅─╆━┪ ┞─┾━╃─┦ ┝━╉─┾━┥ ┝━┽─╊━┥",
+    "┃ ┃ ┃ ┃ │ │ │ │ │ ┃ │ │ │ │ ┃ │",
+    "┗━┹─┺━┛ └─┶━┵─┘ └─┸─┴─┘ └─┴─┸─┘",
+    "",
+    "▀▁▂▃▄▅▆▇█▉▊▋▌▍▎▏▐░▒▓▔▕▖▗▘▙▚▛▜▝▞▟",
+    "",
+    "╌╍┄┅┈┉╎╏┆┇┊┋╱╲╳█"
+];
+
+bitmap: str;
+cw: s32;
+ch: s32;
+
+check :: (ok: bool, message: str) {
+    if !ok {
+        print("FAIL: {} (cell {}x{})\n", message, cw, ch);
+        exit(1);
+    }
+}
+little32 :: (at: ssize) -> u32 {
+    return cast(u32) bitmap[at] | (cast(u32) bitmap[at + 1] << 8) | (cast(u32) bitmap[at + 2] << 16) | (
+        cast(u32) bitmap[at + 3] << 24
+    );
+}
+/// The color at a pixel of a cell.
+pixel :: (column: s32, row: s32, x: s32, y: s32) -> u32 {
+    stride := cast(ssize) little32(18) * 4;
+    line := cast(ssize)(Y + row * ch + y);
+    return little32(cast(ssize) little32(10) + line * stride + cast(ssize)(X + column * cw + x) * 4) &
+        16#ffffff;
+}
+/// Whether ink covers most of a pixel. The arcs and diagonals are antialiased.
+lit :: (column: s32, row: s32, x: s32, y: s32) -> bool {
+    return (pixel(column, row, x, y) & 255) >= 128;
+}
+count_lit :: (column: s32, row: s32) -> s32 {
+    count: s32;
+    for y: 0..ch for x: 0..cw if lit(column, row, x, y) count += 1;
+    return count;
+}
+
+check_lines :: () {
+    for row: cast(s32) 0..DRAWN_ROWS for column: cast(s32) 0..COLUMNS - 1 {
+        for y: 0..ch
+            check(
+                lit(column, row, cw - 1, y) == lit(column + 1, row, 0, y),
+                "lines continue in the cell to the right, and only there"
+            );
+        for x: 0..cw
+            check(
+                lit(column, row, x, ch - 1) == lit(column, row + 1, x, 0),
+                "lines continue in the cell below, and only there"
+            );
+    }
+    // ─ and │ are as wide as the cell, and ┼ is both.
+    for x: 0..cw check(lit(1, 0, x, ch / 2) || lit(1, 0, x, (ch - 1) / 2), "─ has no gaps");
+    for y: 0..ch check(lit(0, 1, cw / 2, y) || lit(0, 1, (cw - 1) / 2, y), "│ has no gaps");
+    for y: 0..ch for x: 0..cw
+        check(lit(2, 2, x, y) == (lit(1, 0, x, y) || lit(0, 1, x, y)), "┼ joins ─ and │");
+    check(count_lit(7, 0) == 2 * count_lit(1, 0), "heavy lines are twice as thick");
+    check(count_lit(13, 0) == 2 * count_lit(1, 0), "double lines are two light ones");
+    check(!lit(14, 2, (cw - 1) / 2, (ch - 1) / 2), "the gap in ╬ stays open");
+}
+
+/// ▄, for example, covers 4 eighths of the height, rounded to whole pixels.
+covers :: (covered: s32, count: s32, size: s32) -> bool {
+    difference := 8 * covered - count * size;
+    return (difference >= -4 && difference <= 4) || covered == 1;
+}
+complement :: (first: s32, second: s32, message: str) {
+    for y: 0..ch for x: 0..cw
+        check(lit(first, BLOCK_ROW, x, y) != lit(second, BLOCK_ROW, x, y), message);
+}
+check_blocks :: () {
+    check(count_lit(8, BLOCK_ROW) == cw * ch, "█ fills its cell");
+    for count: cast(s32) 1..8 {
+        lower := count_lit(count, BLOCK_ROW);
+        check(lower % cw == 0 && covers(lower / cw, count, ch), "lower eighths");
+        check(lit(count, BLOCK_ROW, 0, ch - 1), "lower eighths start at the bottom");
+        left := count_lit(16 - count, BLOCK_ROW);
+        check(left % ch == 0 && covers(left / ch, count, cw), "left eighths");
+        check(lit(16 - count, BLOCK_ROW, 0, 0), "left eighths start at the left");
+    }
+    check(lit(20, BLOCK_ROW, cw - 1, 0) && !lit(20, BLOCK_ROW, 0, ch - 1), "▔ is at the top");
+    check(lit(21, BLOCK_ROW, cw - 1, 0) && !lit(21, BLOCK_ROW, 0, ch - 1), "▕ is at the right");
+    complement(0, 4, "▀ and ▄ fill a cell");
+    complement(12, 16, "▌ and ▐ fill a cell");
+
+    // Upper left, upper right, lower left and lower right of ▖ to ▟.
+    quadrants: [10]str = .[
+        "0010", "0001", "1000", "1011", "1001", "1110", "1101", "0100", "0110", "0111"
+    ];
+    for i: cast(s32) 0..10 for part: cast(s32) 0..4
+        check(
+            lit(22 + i, BLOCK_ROW, (1 + 2 * (part % 2)) * cw / 4, (1 + 2 * (part / 2)) * ch / 4) ==
+                (quadrants[i][part] == #char "1"),
+            "quadrants"
+        );
+    complement(22, 28, "▖ and ▜ fill a cell");
+    complement(23, 27, "▗ and ▛ fill a cell");
+    complement(24, 31, "▘ and ▟ fill a cell");
+    complement(29, 25, "▝ and ▙ fill a cell");
+    complement(26, 30, "▚ and ▞ fill a cell");
+
+    last := BACK;
+    for column: cast(s32) 17..20 {
+        shade := pixel(column, BLOCK_ROW, 0, 0);
+        check(shade > last && shade < INK, "each shade is denser than the one before");
+        for y: 0..ch for x: 0..cw
+            check(pixel(column, BLOCK_ROW, x, y) == shade, "shades are even");
+        last = shade;
+    }
+}
+
+check_dashes :: () {
+    for i: cast(s32) 0..12 {
+        horizontal := i < 6;
+        size := ch;
+        if horizontal size = cw;
+        dashes := 2 + i % 6 / 2;
+        while 2 * dashes > size dashes -= 1;
+        found: s32;
+        before := false;
+        for at: cast(s32) 0..size {
+            now := lit(i, DASH_ROW, (cw - 1) / 2, at);
+            if horizontal now = lit(i, DASH_ROW, at, (ch - 1) / 2);
+            if now && !before found += 1;
+            before = now;
+        }
+        check(found == dashes, "dashes are separate");
+        check(!before, "the last dash ends before the next cell");
+    }
+    check(lit(12, DASH_ROW, cw - 1, 0) && lit(12, DASH_ROW, 0, ch - 1), "╱ joins its corners");
+    check(lit(13, DASH_ROW, 0, 0) && lit(13, DASH_ROW, cw - 1, ch - 1), "╲ joins its corners");
+    check(!lit(12, DASH_ROW, 0, 0) && !lit(13, DASH_ROW, cw - 1, 0), "diagonals cross one way");
+    for y: 0..ch for x: 0..cw
+        if lit(12, DASH_ROW, x, y) || lit(13, DASH_ROW, x, y)
+            check(lit(14, DASH_ROW, x, y), "╳ is both diagonals");
+    for y: 0..ch for x: 0..cw
+        check(pixel(15, DASH_ROW, x, y) == CURSOR_INK, "blocks under the cursor take its text color");
+}
+
+main :: () {
+    window := G.create_window(720, 560, "wst box drawing renderer test", .Hidden | .High_Dpi);
+    check(G.window_valid(window), "create standard Gui window");
+    defer G.destroy_window(window);
+    R.bind_window(window);
+    defer R.close();
+    cells: [COLUMNS * ROWS]P.Render_Cell;
+    for i: 0..COLUMNS * ROWS cells[i] = .{ 32, INK, BACK, 0 };
+    for row: 0..ROWS {
+        text := PICTURE[row];
+        offset, column: ssize;
+        while offset < text.count {
+            cells[row * COLUMNS + column].codepoint = cast(u32) text.rune_at(offset).unwrap_or(#char "�");
+            offset += 1;
+            while offset < text.count && (text[offset] & 16#c0) == 16#80 offset += 1;
+            column += 1;
+        }
+    }
+    // Even and odd cell sizes, and more than one line thickness.
+    sizes: [6]s32 = .[8, 11, 13, 16, 19, 22];
+    for size: sizes {
+        prepared: R.Prepared;
+        check(R.prepare("monospace", size, G.content_scale(window), &prepared), R.error_message());
+        R.commit(&prepared);
+        R.set_colors(INK, 16#909090, CURSOR_INK);
+        R.set_focus(true);
+        check(G.update_window_events(window), "pump Gui input");
+        check(R.frame_begin(BACK), "begin Gui render");
+        R.metrics(&cw, &ch);
+        R.grid(
+            X,
+            Y,
+            COLUMNS,
+            ROWS,
+            cw,
+            ch,
+            cast([*]const P.Render_Cell) &cells,
+            15,
+            DASH_ROW,
+            1,
+            CURSOR
+        );
+        path := "build/box_render.bmp";
+        check(R.snapshot(path) != 0, R.error_message());
+        R.frame_end();
+        if read_file(path, 32 * 1024 * 1024) == {
+        case .Ok(data);
+            bitmap = data;
+        case .Err;
+            check(false, "read the rendered bitmap");
+        }
+        check_lines();
+        check_blocks();
+        check_dashes();
+        bitmap.free();
+    }
+    print("Box drawing renderer tests passed: joined lines, blocks, shades, dashes and cursor.\n");
+}

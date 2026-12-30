@@ -456,7 +456,8 @@ terminal columns. Symbols such as ❤ use their text appearance by default and
 switch to color with the emoji presentation selector (❤️). The solid left and
 right Powerline separators fill the cell height with any terminal font. Braille
 patterns, which many programs use for graphs and spinners, are drawn the same
-way, so they need no font that has them.
+way, so they need no font that has them. So are box-drawing lines and block
+elements (U+2500 to U+259F), which join across cells without gaps.
 
 `window_opacity` controls transparency and hot reloads on save. Its range is
 `0.1` to `1.0`; the default `1.0` is fully opaque, and `0.9` gives 90% opacity.
