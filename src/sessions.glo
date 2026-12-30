@@ -6,6 +6,7 @@ L :: #import "layout.glo";
 V :: #import "controls.glo";
 M :: #import "workspace.glo";
 H :: #import "launch.glo";
+Sel :: #import "selection.glo";
 #import "Strings/Utf8";
 
 #enable(public);
@@ -28,19 +29,16 @@ H :: #import "launch.glo";
 #export "launch.glo" {
     Launch
 };
+#export "selection.glo" {
+    Selection
+};
 
-Selection :: struct {
-    active: bool;
-    dragging: bool;
-    start: s32;
-    end: s32;
-}
 Pane :: struct {
     used: bool;
     handle: s32;
     launch: H.Launch;
     terminal: T.Terminal;
-    selection: Selection;
+    selection: Sel.Selection;
     wheel: V.Scroll_State;
     scroll_dragging: bool;
     scroll_grab: s32;
@@ -254,7 +252,7 @@ reset_session :: (p: *Pane) {
     p.code = 0;
     p.exit_seen = 0;
     p.last_output = P.ticks();
-    selection: Selection;
+    selection: Sel.Selection;
     wheel: V.Scroll_State;
     p.selection = selection;
     p.wheel = wheel;

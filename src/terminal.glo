@@ -83,6 +83,9 @@ Terminal :: struct {
     history_start: s32;
     // Historical rows retain their widest stored columns across zoom changes.
     history_stride: s32;
+    // Rows that have left the top of the primary screen since it was created.
+    // Row y of the screen is line scrolled + y, in the history as well.
+    scrolled: s64;
     default_fg: u32;
     default_bg: u32;
     palette: [16]u32;
@@ -299,6 +302,7 @@ begin_session :: (t: *Terminal) {
     next.history_count = t.history_count;
     next.history_start = t.history_start;
     next.history_stride = t.history_stride;
+    next.scrolled = t.scrolled;
     next.title = t.title.take();
     next.replies = t.replies.take();
     next.osc = t.osc.take();
@@ -409,31 +413,45 @@ animate_images :: (t: *Terminal, now: u64, changed: *bool) -> s64 {
 }
 
 visible_cell :: (t: *Terminal, x: s32, y: s32) -> Cell {
-    if x < 0 || x >= t.cols || y < 0 || y >= t.rows return term_blank(t);
-    if !t.alternate && t.view_offset > 0 {
-        row := t.history_count - t.view_offset + y;
-        if row < t.history_count {
-            slot := (t.history_start + row) % t.history_limit;
-            c := t.history[cast(ssize)(slot * t.history_stride + x)];
-            // Clip a wide glyph at the viewport edge without modifying the
-            // stored pair, so changing zoom back reveals the complete glyph.
-            if (c.flags & 8) != 0 && x == t.cols - 1 {
-                c.codepoint = 32;
-                c.flags &= 7 | CELL_COLOR_ORIGIN;
-            } else if (c.flags & 16) != 0 {
-                valid := false;
-                if x > 0
-                    valid = (t.history[cast(ssize)(slot * t.history_stride + x - 1)].flags & 8) != 0;
-                if !valid {
-                    c.codepoint = 32;
-                    c.flags &= 7 | CELL_COLOR_ORIGIN;
-                }
-            }
-            return c;
+    if y < 0 || y >= t.rows return term_blank(t);
+    return line_cell(t, x, view_line(t) + cast(s64) y);
+}
+
+/// The line in the top row of the view. Lines keep their number as they scroll.
+view_line :: (t: *const Terminal) -> s64 {
+    if t.alternate return t.scrolled;
+    return t.scrolled - cast(s64) t.view_offset;
+}
+
+/// The first line that the view can scroll to.
+oldest_line :: (t: *const Terminal) -> s64 {
+    if t.alternate return t.scrolled;
+    return t.scrolled - cast(s64) t.history_count;
+}
+
+/// The cell in a line of the screen or the history, blank outside of them.
+line_cell :: (t: *Terminal, x: s32, line: s64) -> Cell {
+    if x < 0 || x >= t.cols || line < oldest_line(t) || line >= t.scrolled + cast(s64) t.rows
+        return term_blank(t);
+    row := cast(s32)(line - t.scrolled);
+    if row >= 0 return term_get(t, x, row);
+    slot := (t.history_start + t.history_count + row) % t.history_limit;
+    c := t.history[cast(ssize)(slot * t.history_stride + x)];
+    // Clip a wide glyph at the viewport edge without modifying the
+    // stored pair, so changing zoom back reveals the complete glyph.
+    if (c.flags & 8) != 0 && x == t.cols - 1 {
+        c.codepoint = 32;
+        c.flags &= 7 | CELL_COLOR_ORIGIN;
+    } else if (c.flags & 16) != 0 {
+        valid := false;
+        if x > 0
+            valid = (t.history[cast(ssize)(slot * t.history_stride + x - 1)].flags & 8) != 0;
+        if !valid {
+            c.codepoint = 32;
+            c.flags &= 7 | CELL_COLOR_ORIGIN;
         }
-        return term_get(t, x, row - t.history_count);
     }
-    return term_get(t, x, y);
+    return c;
 }
 
 scroll_view :: (t: *Terminal, delta: s32) {
@@ -559,6 +577,7 @@ term_clear :: (t: *Terminal, first: s32, last: s32) {
     }
 }
 term_history_row :: (t: *Terminal, row: s32) {
+    t.scrolled += 1;
     if t.history_limit <= 0 return;
     slot: s32 = 0;
     if t.history_count < t.history_limit {

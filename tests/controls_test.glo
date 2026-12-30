@@ -47,5 +47,16 @@ main :: () {
     #assert r.scroll_lines == 10000 && state.wheel_remainder < 120, "large scroll settings are bounded";
     r = V.wheel(&state, -2147483648, 2, 3, 24);
     #assert r.zoom_steps == -64 && state.zoom_remainder > -120, "large negative zoom is bounded";
-    print("control tests passed: zoom limits, smooth wheel fractions, page scrolling.\n");
+
+    // A view of 10 rows, 20 pixels each, from 40 up to 240.
+    #assert V.edge_lines(40, 40, 240, 20, 9) == 0 && V.edge_lines(239, 40, 240, 20, 9) == 0;
+    #assert V.edge_lines(39, 40, 240, 20, 9) == 1 && V.edge_lines(240, 40, 240, 20, 9) == -1;
+    #assert V.edge_lines(20, 40, 240, 20, 9) == 1 && V.edge_lines(19, 40, 240, 20, 9) == 2;
+    #assert V.edge_lines(259, 40, 240, 20, 9) == -1 && V.edge_lines(260, 40, 240, 20, 9) == -2;
+    #assert V.edge_lines(-900, 40, 240, 20, 9) == 9 && V.edge_lines(900, 40, 240, 20, 9) == -9,
+        "dragging far outside scrolls a page at most";
+    #assert V.edge_lines(-2147483648, 40, 240, 20, 9) == 9 && V.edge_lines(2147483647, -40, 240, 1, 0) == -1;
+    print(
+        "control tests passed: zoom limits, smooth wheel fractions, page scrolling, dragging past an edge.\n"
+    );
 }

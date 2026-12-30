@@ -295,7 +295,6 @@ reload_workspace :: (
     book.rects = rects;
     for i: 0..32 if book.panes[i].used {
         pane := &book.panes[i];
-        old_offset := pane.terminal.view_offset;
         layout := U.pane_layout(base, rects[i]);
         cols := U.columns(layout, cw);
         rows := U.rows(layout, ch);
@@ -307,7 +306,6 @@ reload_workspace :: (
         if replacements[i] U.reset_session(pane);
         T.resize(&pane.terminal, cols, rows);
         U.set_cell_size(pane, cw, ch);
-        if old_offset != pane.terminal.view_offset pane.selection.active = false;
         pane.selection.dragging = false;
         pane.scroll_dragging = false;
         pane.layout = layout;

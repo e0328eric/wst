@@ -52,6 +52,19 @@ wheel_notches :: (state: *Scroll_State, delta: s32) -> s32 {
     return bounded(total / 120, -10000, 10000);
 }
 
+// Lines to scroll at a time while a selection is dragged past a view that spans
+// from top up to bottom: positive above it, negative below it and zero inside.
+// They grow by one for each row that the pointer is further out, up to a page.
+edge_lines :: (y: s32, top: s32, bottom: s32, row_height: s32, page_rows: s32) -> s32 {
+    if row_height <= 0 return 0;
+    page := bounded(cast(s64) page_rows, 1, 256);
+    above := cast(s64) top - cast(s64) y;
+    below := cast(s64) y - cast(s64) bottom + 1;
+    if above > 0 return bounded((above - 1) / cast(s64) row_height + 1, 1, page);
+    if below > 0 return -bounded((below - 1) / cast(s64) row_height + 1, 1, page);
+    return 0;
+}
+
 #disable(public);
 
 bounded :: (value: s64, low: s32, high: s32) -> s32 {

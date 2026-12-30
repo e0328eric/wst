@@ -559,6 +559,7 @@ The default controls are:
 | Input | Action |
 | --- | --- |
 | Drag with the left mouse button | Select terminal text |
+| Scroll while dragging, or drag past the top or bottom edge | Extend the selection beyond the screen |
 | Ctrl+Shift+C | Copy selection |
 | Ctrl+Shift+V, Shift+Insert, or right click | Paste clipboard text |
 | Ctrl+plus / Ctrl+=, or the header zoom + button | Zoom in |
@@ -578,6 +579,10 @@ The default controls are:
 | Ctrl+Shift+X | Close the focused pane |
 | Alt+PageDown / Alt+PageUp | Focus the next / previous pane |
 | Ctrl+Alt+Arrow | Focus a pane in that direction |
+
+Dragging past an edge scrolls faster the further out the pointer is. A selection
+stays on its text while you scroll and while output moves it. It ends when you
+type or paste, when its text changes, and when the grid is resized.
 
 Zoom changes the terminal font from 8 to 72 logical pixels and updates the
 row and column count of every pane while keeping the window size fixed. Zoom

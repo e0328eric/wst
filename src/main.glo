@@ -18,6 +18,7 @@ W :: #import "config_watch.glo";
 R :: #import "config_reload.glo";
 M :: #import "workspace.glo";
 U :: #import "sessions.glo";
+Sel :: #import "selection.glo";
 H :: #import "launch.glo";
 Config_Paths :: #import "config_paths.glo";
 Chrome :: #import "chrome.glo";
@@ -59,6 +60,8 @@ Tab_Drag :: struct {
     moving: bool;
 }
 NO_ANIMATION: u64: 16#ffffffffffffffff;
+// Milliseconds between the steps of a selection that scrolls at an edge.
+EDGE_SCROLL_WAIT: u64: 50;
 App_Window :: struct {
     surface: P.Window_Context;
     hwnd: usize;
@@ -89,6 +92,8 @@ App_Window :: struct {
     next_graphics_retry: u64;
     // When an animated image in view needs its next frame, if any does.
     next_animation: u64 = NO_ANIMATION;
+    // When a selection dragged past an edge may scroll its pane again.
+    next_edge_scroll: u64;
     reload_notice_storage: [4096]u8;
     reload_notice_count: ssize;
     reload_notice_error: bool;
@@ -139,15 +144,44 @@ send :: (text: str) {
     if text.count > 0 && P.pty_send(text.data, cast(s32) text.count) == 0
         print("wst: input queue full or shell unavailable\n");
 }
-selected :: (s: *Selection, index: s32) -> bool {
-    if !s.active        return false;
-    if s.start <= s.end return index >= s.start && index <= s.end;
-    return index >= s.end && index <= s.start;
-}
-point_index :: (t: *T.Terminal, layout: L.Layout, cw: s32, ch: s32, x: s32, y: s32) -> s32 {
+point_at :: (t: *T.Terminal, layout: L.Layout, cw: s32, ch: s32, x: s32, y: s32) -> Sel.Point {
     cx := clamp((x - cast(s32) layout.viewport_x) / cw, 0, t.cols - 1);
     cy := clamp((y - cast(s32) layout.viewport_y) / ch, 0, t.rows - 1);
-    return cy * t.cols + cx;
+    return .{ T.view_line(t) + cast(s64) cy, cx };
+}
+// The view of a pane scrolled: a drag in progress now selects up to the text
+// that came under the pointer.
+follow_view :: (app: *App_Window, p: *U.Pane) {
+    s := &p.selection;
+    if s.dragging
+        s.end = point_at(&p.terminal, p.layout, app.cw, app.ch, app.chrome.x, app.chrome.y);
+    Sel.drop_click(s);
+}
+// Lines that a selection dragged past the top or bottom of its pane scrolls next.
+edge_scroll_lines :: (app: *App_Window) -> s32 {
+    focused := M.focused(&app.workspace);
+    if focused < 1 return 0;
+    p := &app.book.panes[focused - 1];
+    t := &p.terminal;
+    if !p.selection.active || !p.selection.dragging || t.alternate return 0;
+    top := cast(s32) p.layout.viewport_y;
+    bottom := top + t.rows * app.ch;
+    // A pointer at the end of the screen cannot go below a maximized window.
+    if bottom > app.height - 1 bottom = app.height - 1;
+    count := V.edge_lines(app.chrome.y, top, bottom, app.ch, t.rows - 1);
+    if (count > 0 && t.view_offset >= t.history_count) || (count < 0 && t.view_offset <= 0) return 0;
+    return count;
+}
+// Goes on while the pointer rests past the edge, where no events arrive.
+scroll_at_edge :: (app: *App_Window) {
+    count := edge_scroll_lines(app);
+    now := P.ticks();
+    if count == 0 || now < app.next_edge_scroll return;
+    app.next_edge_scroll = now + EDGE_SCROLL_WAIT;
+    p := &app.book.panes[M.focused(&app.workspace) - 1];
+    T.scroll_view(&p.terminal, count);
+    follow_view(app, p);
+    app.dirty = true;
 }
 scrollbar_geometry :: (t: *const T.Terminal, layout: L.Layout) -> S.Scrollbar {
     history := t.history_count;
@@ -214,62 +248,10 @@ notice_hit :: (layout: L.Layout, x: s32, y: s32) -> bool {
         y
     );
 }
-utf8_append :: (bytes: *[..]u8, cp: u32) {
-    if cp < 128 bytes.push(cast(u8) cp);
-    else if cp < 2048 {
-        bytes.push(cast(u8)(192 | (cp >> 6)), cast(u8)(128 | (cp & 63)));
-    } else if cp < 65536 {
-        bytes.push(
-            cast(u8)(224 | (cp >> 12)),
-            cast(u8)(128 | ((cp >> 6) & 63)),
-            cast(u8)(128 | (cp & 63))
-        );
-    } else {
-        bytes.push(
-            cast(u8)(240 | (cp >> 18)),
-            cast(u8)(128 | ((cp >> 12) & 63)),
-            cast(u8)(128 | ((cp >> 6) & 63)),
-            cast(u8)(128 | (cp & 63))
-        );
-    }
-}
-// A cell of an image copies as a blank.
-copied_codepoint :: (cell: T.Cell) -> u32 {
-    if Placeholder.is_cell(cell.codepoint) return 32;
-    return cell.codepoint;
-}
 copy_selection :: (t: *T.Terminal, s: *Selection) {
-    if !s.active return;
-    first := s.start;
-    last := s.end;
-    if first > last {
-        first = s.end;
-        last = s.start;
-    }
-    if first % t.cols > 0 && (T.visible_cell(t, first % t.cols, first / t.cols).flags & 16) != 0
-        first -= 1;
     bytes: [..]u8;
     defer bytes.free();
-    row := first / t.cols;
-    while row <= last / t.cols {
-        left: s32 = 0;
-        right := t.cols - 1;
-        if row == first / t.cols left = first % t.cols;
-        if row == last / t.cols  right = last % t.cols;
-        while right >= left && copied_codepoint(T.visible_cell(t, right, row)) == 32 right -= 1;
-        col := left;
-        while col <= right {
-            c := T.visible_cell(t, col, row);
-            if (c.flags & 16) == 0 {
-                utf8_append(&bytes, copied_codepoint(c));
-                if (c.flags & T.CELL_EMOJI_STYLE) != 0 utf8_append(&bytes, 16#fe0f);
-                if (c.flags & T.CELL_TEXT_STYLE) != 0  utf8_append(&bytes, 16#fe0e);
-            }
-            col += 1;
-        }
-        if row < last / t.cols bytes.push(13, 10);
-        row += 1;
-    }
+    Sel.append_text(t, s, &bytes);
     if bytes.count > 0 P.clipboard_set(bytes.data, cast(s32) bytes.count);
 }
 paste_clipboard :: (t: *T.Terminal, s: *Selection, exited: bool) -> bool {
@@ -735,15 +717,16 @@ draw_preedit :: (t: *T.Terminal, start: s32) -> s32 {
 
 draw_terminal :: (p: *U.Pane, id: s32, cfg: *C.Config, cw: s32, ch: s32, focused: bool) {
     t := &p.terminal;
-    s := &p.selection;
+    selected := Sel.bounds(t, &p.selection);
     layout := p.layout;
     for yi: 0..t.rows {
         y := cast(s32) yi;
+        line := T.view_line(t) + cast(s64) y;
         for xi: 0..t.cols {
             x := cast(s32) xi;
             c := T.visible_cell(t, x, y);
-            is_selected := selected(s, y * t.cols + x);
-            if (c.flags & 8) != 0 && selected(s, y * t.cols + x + 1) is_selected = true;
+            is_selected := Sel.contains(&selected, x, line);
+            if (c.flags & 8) != 0 && Sel.contains(&selected, x + 1, line) is_selected = true;
             flags := c.flags;
             if is_selected flags |= 16#80000000;
             // A placeholder's underline color is a number, not a color to look up.
@@ -1169,6 +1152,10 @@ window_wait :: () -> s32 {
         if app.next_animation != NO_ANIMATION {
             if now >= app.next_animation return 0;
             wait_ms = clamp(cast(s32)(app.next_animation - now), 0, wait_ms);
+        }
+        if edge_scroll_lines(app) != 0 {
+            if now >= app.next_edge_scroll return 0;
+            wait_ms = clamp(cast(s32)(app.next_edge_scroll - now), 0, wait_ms);
         }
         if !app.config_watch.active                     continue;
         next_poll := app.config_watch.last_poll + 250;
@@ -1638,8 +1625,7 @@ step_window :: (app: *App_Window) -> bool {
                     T.scroll_view(t, 1);
                 else
                     T.scroll_view(t, -1);
-                selection.active = false;
-                selection.dragging = false;
+                follow_view(app, p);
                 p.scroll_dragging = false;
                 app.dirty = true;
             } else if action == .Close_Window {
@@ -1671,9 +1657,10 @@ step_window :: (app: *App_Window) -> bool {
                 app.dirty = true;
                 continue;
             }
+            // A selection dragged above its pane still scrolls that pane.
             if app.chrome.y >= 0 && app.chrome.y < cast(s32) app.layout.header_height && (
                 event.b & 2
-            ) == 0 {
+            ) == 0 && !selection.dragging {
                 direction: s32 = 1;
                 if event.a > 0 direction = -1;
                 _ := M.cycle_tab(workspace, direction);
@@ -1718,9 +1705,10 @@ step_window :: (app: *App_Window) -> bool {
                     &app.ch
                 );
             }
-            if wheel.scroll_lines != 0 T.scroll_view(t, wheel.scroll_lines);
-            selection.active = false;
-            selection.dragging = false;
+            if wheel.scroll_lines != 0 {
+                T.scroll_view(t, wheel.scroll_lines);
+                follow_view(app, p);
+            }
             p.scroll_dragging = false;
             app.dirty = true;
         } else if event.kind == 6 {
@@ -1872,9 +1860,9 @@ step_window :: (app: *App_Window) -> bool {
                         p.scroll_grab = event.b - bar.thumb_y;
                     }
                 }
-                selection.active = false;
+                Sel.drop_click(selection);
             } else {
-                selection.start = point_index(t, p.layout, app.cw, app.ch, event.a, event.b);
+                selection.start = point_at(t, p.layout, app.cw, app.ch, event.a, event.b);
                 selection.end = selection.start;
                 selection.active = true;
                 selection.dragging = true;
@@ -1923,7 +1911,7 @@ step_window :: (app: *App_Window) -> bool {
                     );
                 app.dirty = true;
             } else if selection.dragging {
-                selection.end = point_index(t, p.layout, app.cw, app.ch, event.a, event.b);
+                selection.end = point_at(t, p.layout, app.cw, app.ch, event.a, event.b);
                 app.dirty = true;
             }
             if event.kind == 8 {
@@ -2050,9 +2038,11 @@ step_window :: (app: *App_Window) -> bool {
         _ := P.pty_select(p.handle);
         count := P.pty_read(cast([*]u8) &output_buffer, 4096);
         if count > 0 {
-            T.feed(&p.terminal, string_from_raw_parts(cast([*]const u8) &output_buffer, count));
-            if p.selection.active && p.terminal.view_offset == 0 && !p.selection.dragging
-                p.selection.active = false;
+            Sel.feed(
+                &p.terminal,
+                &p.selection,
+                string_from_raw_parts(cast([*]const u8) &output_buffer, count)
+            );
             p.last_output = P.ticks();
             app.dirty = true;
         }
@@ -2094,6 +2084,7 @@ step_window :: (app: *App_Window) -> bool {
         app.previous_title = title.clone();
         P.title(title.c_string());
     }
+    scroll_at_edge(app);
     animate_panes(app);
     blink := P.ticks() / 550;
     if blink != app.last_blink {

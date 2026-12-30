@@ -1,0 +1,142 @@
+//! Text selection in a terminal, independent of windows and rendering.
+//! Its ends are numbered lines of the terminal, not rows of the view, so it
+//! stays on its text while that scrolls and can span more than one screen.
+T :: #import "terminal.glo";
+Placeholder :: #import "kitty_placeholder.glo";
+
+#enable(public);
+
+Point :: struct {
+    line: s64;
+    col: s32;
+}
+
+/// A selection from the cell where a drag began to the one under the pointer.
+Selection :: struct {
+    active: bool;
+    dragging: bool;
+    start: Point;
+    end: Point;
+}
+
+/// The selected cells in reading order, both ends included.
+Bounds :: struct {
+    active: bool;
+    first: Point;
+    last: Point;
+}
+
+/// The part of the selection that the terminal still retains.
+bounds :: (t: *const T.Terminal, s: *const Selection) -> Bounds {
+    result: Bounds;
+    if !s.active return result;
+    result.first = s.start;
+    result.last = s.end;
+    if before(s.end, s.start) {
+        result.first = s.end;
+        result.last = s.start;
+    }
+    oldest := T.oldest_line(t);
+    if result.first.line < oldest result.first = .{ oldest, 0 };
+    result.active = result.last.line >= oldest;
+    return result;
+}
+
+contains :: (b: *const Bounds, col: s32, line: s64) -> bool {
+    if !b.active return false;
+    at: Point = .{ line, col };
+    return !before(at, b.first) && !before(b.last, at);
+}
+
+/// A click selects its cell, but only until the view or the output moves on.
+drop_click :: (s: *Selection) {
+    if !s.dragging && s.start.line == s.end.line && s.start.col == s.end.col s.active = false;
+}
+
+/// Feeds output to the terminal, and drops the selection if its text changed.
+/// Text that only scrolled keeps its selection, and so does a drag in progress.
+feed :: (t: *T.Terminal, s: *Selection, output: str) {
+    drop_click(s);
+    if !s.active || s.dragging {
+        T.feed(t, output);
+        return;
+    }
+    // Lines in the history no longer change, so only those on the screen count.
+    watched := bounds(t, s);
+    if watched.first.line < t.scrolled watched.first = .{ t.scrolled, 0 };
+    alternate := t.alternate;
+    text := fingerprint(t, &watched);
+    T.feed(t, output);
+    if t.alternate != alternate || fingerprint(t, &watched) != text || !bounds(t, s).active
+        s.active = false;
+}
+
+/// Appends the selected text as UTF-8, without the blanks that end its lines.
+append_text :: (t: *T.Terminal, s: *const Selection, bytes: *[..]u8) {
+    b := bounds(t, s);
+    if !b.active return;
+    first := b.first.col;
+    if first > 0 && (T.line_cell(t, first, b.first.line).flags & 16) != 0 first -= 1;
+    line := b.first.line;
+    while line <= b.last.line {
+        left: s32 = 0;
+        right := t.cols - 1;
+        if line == b.first.line left = first;
+        if line == b.last.line  right = b.last.col;
+        while right >= left && copied_codepoint(T.line_cell(t, right, line)) == 32 right -= 1;
+        col := left;
+        while col <= right {
+            c := T.line_cell(t, col, line);
+            if (c.flags & 16) == 0 {
+                utf8_append(bytes, copied_codepoint(c));
+                if (c.flags & T.CELL_EMOJI_STYLE) != 0 utf8_append(bytes, 16#fe0f);
+                if (c.flags & T.CELL_TEXT_STYLE) != 0  utf8_append(bytes, 16#fe0e);
+            }
+            col += 1;
+        }
+        if line < b.last.line bytes.push(13, 10);
+        line += 1;
+    }
+}
+
+#disable(public);
+
+before :: (a: Point, b: Point) -> bool {
+    if a.line != b.line return a.line < b.line;
+    return a.col < b.col;
+}
+// FNV-1a over the characters in the given cells.
+fingerprint :: (t: *T.Terminal, b: *const Bounds) -> u64 {
+    hash: u64 = 16#cbf29ce484222325;
+    line := b.first.line;
+    while line <= b.last.line {
+        for col: cast(s32) 0..t.cols if contains(b, col, line)
+            hash = (hash ^ cast(u64) T.line_cell(t, col, line).codepoint) * 16#100000001b3;
+        line += 1;
+    }
+    return hash;
+}
+utf8_append :: (bytes: *[..]u8, cp: u32) {
+    if cp < 128 bytes.push(cast(u8) cp);
+    else if cp < 2048 {
+        bytes.push(cast(u8)(192 | (cp >> 6)), cast(u8)(128 | (cp & 63)));
+    } else if cp < 65536 {
+        bytes.push(
+            cast(u8)(224 | (cp >> 12)),
+            cast(u8)(128 | ((cp >> 6) & 63)),
+            cast(u8)(128 | (cp & 63))
+        );
+    } else {
+        bytes.push(
+            cast(u8)(240 | (cp >> 18)),
+            cast(u8)(128 | ((cp >> 12) & 63)),
+            cast(u8)(128 | ((cp >> 6) & 63)),
+            cast(u8)(128 | (cp & 63))
+        );
+    }
+}
+// A cell of an image copies as a blank.
+copied_codepoint :: (cell: T.Cell) -> u32 {
+    if Placeholder.is_cell(cell.codepoint) return 32;
+    return cell.codepoint;
+}

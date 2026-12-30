@@ -1,0 +1,163 @@
+#import "Format";
+#import "Io";
+#import "Os";
+S :: #import "../src/selection.glo";
+T :: #import "../src/terminal.glo";
+
+check :: (ok: bool, message: str) {
+    if !ok {
+        print("FAIL: {}\n", message);
+        exit(1);
+    }
+}
+// The point in a row and column of the current view, as the pointer finds it.
+at :: (t: *T.Terminal, col: s32, row: s32) -> S.Point {
+    return .{ T.view_line(t) + cast(s64) row, col };
+}
+select :: (t: *T.Terminal, col: s32, row: s32, end_col: s32, end_row: s32) -> S.Selection {
+    return .{ true, false, at(t, col, row), at(t, end_col, end_row) };
+}
+copies :: (t: *T.Terminal, s: *S.Selection, expected: str, message: str) {
+    bytes: [..]u8;
+    defer bytes.free();
+    S.append_text(t, s, &bytes);
+    if cast(str) bytes.view() != expected {
+        print("expected \"{}\", got \"{}\"\n", expected, cast(str) bytes.view());
+        check(false, message);
+    }
+}
+// Whether the cell in a row and column of the current view is highlighted.
+marked :: (t: *T.Terminal, s: *S.Selection, col: s32, row: s32) -> bool {
+    b := S.bounds(t, s);
+    return S.contains(&b, col, T.view_line(t) + cast(s64) row);
+}
+lines :: (t: *T.Terminal, first: s32, last: s32) {
+    for i: first..last + 1 T.feed(t, tprint("\r\nline {}", i));
+}
+
+scrolling_tests :: () {
+    t: T.Terminal;
+    T.init(&t, 10, 4, 100, 1, 2);
+    defer T.release(&t);
+    T.feed(&t, "line 0");
+    lines(&t, 1, 19); // The screen shows lines 16 to 19.
+
+    s := select(&t, 0, 1, 6, 2);
+    copies(&t, &s, "line 17\r\nline 18", "a selection copies the text under it");
+    check(
+        marked(&t, &s, 0, 1) && marked(&t, &s, 9, 1) && marked(&t, &s, 6, 2) &&
+            !marked(&t, &s, 9, 0) && !marked(&t, &s, 7, 2),
+        "a selection marks its cells"
+    );
+    T.scroll_view(&t, 1);
+    check(
+        marked(&t, &s, 0, 2) && marked(&t, &s, 6, 3) && !marked(&t, &s, 0, 1) &&
+            !marked(&t, &s, 7, 3),
+        "the marks move with their text"
+    );
+    T.scroll_view(&t, 10);
+    for row: cast(s32) 0..4
+        check(!marked(&t, &s, 0, row), "a selection out of view marks nothing");
+    copies(&t, &s, "line 17\r\nline 18", "a selection out of view still copies");
+    T.scroll_view(&t, -100);
+    check(marked(&t, &s, 0, 1) && marked(&t, &s, 6, 2), "the marks return with their text");
+
+    // Scroll during a drag: the end follows the pointer, the start stays.
+    T.scroll_view(&t, 10); // Lines 6 to 9.
+    s = select(&t, 5, 3, 5, 3);
+    s.dragging = true;
+    T.scroll_view(&t, 4);
+    S.drop_click(&s);
+    s.end = at(&t, 5, 0);
+    s.dragging = false;
+    copies(
+        &t,
+        &s,
+        "2\r\nline 3\r\nline 4\r\nline 5\r\nline 6\r\nline 7\r\nline 8\r\nline 9",
+        "a drag selects more than a screen"
+    );
+}
+
+output_tests :: () {
+    t: T.Terminal;
+    T.init(&t, 10, 4, 6, 1, 2);
+    defer T.release(&t);
+    T.feed(&t, "line 0");
+    lines(&t, 1, 5); // The screen shows lines 2 to 5.
+
+    s := select(&t, 0, 0, 5, 1);
+    S.feed(&t, &s, "\r\nline 6\r\nline 7\r\nline 8");
+    copies(&t, &s, "line 2\r\nline 3", "output that scrolls the text keeps its selection");
+    S.feed(&t, &s, "\x1b[H\x1b[2J");
+    copies(&t, &s, "line 2\r\nline 3", "clearing the screen keeps a selection in the history");
+    T.feed(&t, "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh");
+    copies(&t, &s, "line 3", "a selection loses the lines that the history drops");
+    S.feed(&t, &s, "\r\ni");
+    check(!s.active, "a selection ends when the history drops all of it");
+
+    s = select(&t, 0, 0, 0, 1); // f and g
+    S.feed(&t, &s, "\x1b[4;1Hx\x1b[1;1Hf");
+    copies(&t, &s, "f\r\ng", "output elsewhere keeps a selection");
+    s.dragging = true;
+    S.feed(&t, &s, "\x1b[1;1Hy");
+    copies(&t, &s, "y\r\ng", "output keeps a drag in progress");
+    s.dragging = false;
+    S.feed(&t, &s, "\x1b[1;1Hz");
+    check(!s.active, "output over the selected text ends the selection");
+
+    s = select(&t, 0, 0, 0, 1);
+    S.feed(&t, &s, "\x1b[?1049h");
+    check(!s.active, "a full-screen program ends the selection");
+    T.feed(&t, "\x1b[Hfull\r\nscreen");
+    s = select(&t, 0, 0, 5, 1);
+    copies(&t, &s, "full\r\nscreen", "the alternate screen has selections of its own");
+    S.feed(&t, &s, "\x1b[?1049l");
+    check(!s.active, "leaving the alternate screen ends its selection");
+
+    T.scroll_view(&t, 100);
+    s = select(&t, 0, 0, 0, 0);
+    S.feed(&t, &s, "\x1b[3J");
+    check(!s.active, "erasing the history ends a selection in it");
+}
+
+click_tests :: () {
+    t: T.Terminal;
+    T.init(&t, 10, 2, 10, 1, 2);
+    defer T.release(&t);
+    T.feed(&t, "ab");
+    s := select(&t, 1, 0, 1, 0);
+    copies(&t, &s, "b", "a click selects its cell");
+    S.feed(&t, &s, "c");
+    check(!s.active, "output ends the selection of a click");
+    s = select(&t, 1, 0, 1, 0);
+    s.dragging = true;
+    S.drop_click(&s);
+    check(s.active, "a held button keeps its selection");
+    s.dragging = false;
+    S.drop_click(&s);
+    check(!s.active, "scrolling ends the selection of a click");
+}
+
+wide_tests :: () {
+    t: T.Terminal;
+    T.init(&t, 6, 2, 10, 1, 2);
+    defer T.release(&t);
+    T.feed(&t, "a한b\r\n\r\nc");
+    T.scroll_view(&t, 1);
+    s := select(&t, 2, 0, 3, 0);
+    copies(&t, &s, "한b", "the second half of a wide character selects all of it");
+    s = select(&t, 3, 0, 0, 0);
+    copies(&t, &s, "a한b", "a selection made backwards copies in reading order");
+    T.resize(&t, 6, 1);
+    copies(&t, &s, "a한b", "the history keeps its line numbers in a smaller screen");
+    T.set_history_limit(&t, 0);
+    copies(&t, &s, "", "a selection without retained text copies nothing");
+}
+
+main :: () {
+    scrolling_tests();
+    output_tests();
+    click_tests();
+    wide_tests();
+    print("selection tests passed: scrolling, drags, output, history limits, clicks and wide text.\n");
+}
