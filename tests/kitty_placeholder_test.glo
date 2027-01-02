@@ -1,6 +1,6 @@
 //! Draws Unicode placeholders, animations and indexed images through the terminal
 //! parser and the Gui renderer.
-G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+G :: #import "Gui";
 R :: #import "../src/gui_render.glo";
 T :: #import "../src/terminal.glo";
 P :: #import "../src/platform_types.glo";

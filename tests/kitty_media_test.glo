@@ -14,8 +14,9 @@ K :: #import "../src/kitty_store.glo";
     getpid :: () -> s32 #foreign libc "getpid";
     mkfifo :: (path: cstr, mode: u32) -> s32 #foreign libc "mkfifo";
     shm_open :: (name: cstr, flags: s32, mode: u32) -> s32 #foreign libc "shm_open";
-    write :: (fd: s32, data: [*]const u8, bytes: usize) -> s64 #foreign libc "write";
-    close :: (fd: s32) -> s32 #foreign libc "close";
+    // Not `write` and `close`, which Io exports too.
+    write_fd :: (fd: s32, data: [*]const u8, bytes: usize) -> s64 #foreign libc "write";
+    close_fd :: (fd: s32) -> s32 #foreign libc "close";
 }
 
 LETTERS :: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -206,8 +207,8 @@ main :: () {
             object := tprint("/wst-media-test-{}", process);
             if named[0] != #char "/" object = object[1..];
             fd := shm_open(tprint("{}", object).c_string(), 8#102, 8#600);
-            check(fd >= 0 && write(fd, RGB.data, 6) == 6, "create shared memory");
-            _ := close(fd);
+            check(fd >= 0 && write_fd(fd, RGB.data, 6) == 6, "create shared memory");
+            _ := close_fd(fd);
             try(&t, "s", object, DONE, "read shared memory");
             pixels(&t, "pixels of shared memory");
             try(&t, "s", object, FAILED, "shared memory is removed after reading");

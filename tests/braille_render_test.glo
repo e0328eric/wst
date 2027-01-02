@@ -1,6 +1,6 @@
 //! Braille patterns are drawn as dots in their cell, whether or not a font has
 //! them, instead of the missing-glyph box.
-G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+G :: #import "Gui";
 R :: #import "../src/gui_render.glo";
 P :: #import "../src/platform_types.glo";
 #import "Io";

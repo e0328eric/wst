@@ -1,6 +1,6 @@
 //! Private-use icons are wider than a terminal cell in most fonts. They extend
 //! over a following blank cell, shrink beside text, and never lose their edges.
-G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+G :: #import "Gui";
 R :: #import "../src/gui_render.glo";
 P :: #import "../src/platform_types.glo";
 #if OUT.os == .Windows {

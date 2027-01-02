@@ -1,6 +1,6 @@
 //! Block elements and box-drawing lines fill their cells to the edge, whatever
 //! the font's own glyphs for them look like, so that they join across cells.
-G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+G :: #import "Gui";
 R :: #import "../src/gui_render.glo";
 P :: #import "../src/platform_types.glo";
 #import "Io";

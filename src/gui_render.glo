@@ -1,7 +1,7 @@
 //! Terminal drawing through the standard Gui renderer. Coordinates at this
 //! boundary are physical pixels, matching ConPTY cells and Clay's scaled layout.
-G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
-GN :: #import "Gui/Native"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+G :: #import "Gui";
+GN :: #import "Gui/Native";
 Types :: #import "platform_types.glo";
 Colors :: #import "colors.glo";
 #if OUT.os == .Windows {
@@ -49,10 +49,10 @@ runtime_only :: () #inline,always {
 
 #enable(public);
 
-#export "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl) {
+#export "Gui" {
     Window, Font
 };
-#export "Gui/Native"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl) {
+#export "Gui/Native" {
     Native_Rect, Native_Color, Native_Vec2
 };
 #export "platform_types.glo" {

@@ -1,5 +1,5 @@
 //! Ordered std.Gui events retain terminal shortcuts, text, VT controls and drag state.
-G :: #import "Gui"(IS_STATIC = OUT.os == .Windows || OUT.abi == .Musl);
+G :: #import "Gui";
 I :: #import "../src/gui_input.glo";
 T :: #import "../src/platform_types.glo";
 N :: #import "../src/native.glo";
